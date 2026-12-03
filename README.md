@@ -1,50 +1,89 @@
 # fakefish-nanokvm
 
-FakeFish (Redfish shim) in front of a Sipeed NanoKVM. **No implementation exists yet**: no NanoKVM FakeFish scripts existed as of 2026-12-03. This file records what earlier work already established so
-the provider can be written against it. 
+FakeFish (Redfish shim) in front of a Sipeed NanoKVM. Power comes from the NanoKVM's power button
+and power LED; virtual media is an ISO in `/data` on the device. Builds on the shared core from
+`fakefish-ipmi` (`make core`).
 
-## How the five units are set up (from the owner, 2026-12-03)
+State on 2026-12-03: the image builds and `make test` passes against a fake NanoKVM API, which
+includes decrypting the login the way the device does. **It has not been run against a real
+NanoKVM yet.** Login, power state and button presses follow an existing working client. The
+storage and download endpoints come from the upstream NanoKVM server source and are the part most
+likely to need adjusting.
 
-- All five are the **NanoKVM with the B board**, powered over **PoE** from a network port. They stay up when
-  the host is off; cycling PoE restarts the KVM, never the host.
-- The B board is wired to each box's **power button and power LED**. That gives `POWER_BACKEND=atx`:
-  press the button, read the LED.
-- Each host also sits on a **UniFi PDU outlet** , the hard cut when a forced-off
-  press does not work.
-- **Planned, not finished:** a JetKVM DC power module wired to the NanoKVM's serial port. When that exists
-  it becomes a third backend for these units (a hard cut the NanoKVM itself controls). F-026.
+## Layout
 
-## What exists elsewhere
+| Path | What |
+|---|---|
+| `nanokvm_scripts/` | The eight contract scripts, `common.sh`, the container entrypoint |
+| `tests/` | `fake-nanokvm.py`, `fake-ssh`, `fake-rsync` and `run.sh` (`make test`) |
+| `examples/` | Start/stop scripts |
 
-- A working Go client (login, power state, power and reset button presses, with tests) in a companion
-  dashboard project. The API facts below come from it.
-- Today the agent ISO is copied with `scp` to `root@<nanokvm>:/data/` and mounted by hand in the web UI.
-- The NanoKVM virtual USB disk logged I/O errors on one host when emulation was left on, so media must be
-  detached after an install.
+## Quick start
 
-## API facts (confirmed by the dashboard driver)
+```sh
+make -C ../fakefish-ipmi core          # the shared base image
+make test && make build                # localhost/fakefish-nanokvm:latest
+podman secret create fakefish_ssh_key ~/.ssh/<key authorised for root on the NanoKVMs>
+cp .env.example .env && $EDITOR .env
+examples/start-fakefish.sh
+curl -sk -u admin:"$NANOKVM_PASSWORD" https://localhost:19201/redfish/v1/Systems/1 | jq .PowerState
+```
 
-- Plain HTTP unless TLS was turned on. `POST /api/auth/login {username, password}` where the password is
-  AES-256-CBC encrypted in the CryptoJS/OpenSSL `Salted__` format with the fixed public passphrase
-  `nanokvm-sipeed-2024`, base64, then URL-encoded. The session token comes back as cookie `nano-kvm-token`
-  (older firmware: in the JSON body). Reply codes -4/-5 mean the account is locked after failed logins.
-- `GET /api/vm/gpio` returns `{pwr: bool}` from the power LED. This is the only power-state source.
-- `POST /api/vm/gpio {type: "power"|"reset", duration: ms}` presses a button. 800 ms is a short press, 8000 ms a forced off.
-- The power button is a toggle. Always read the state first, or `On` shuts a running machine down.
-- `GET /api/vm/info`, `GET /api/vm/hardware` identify the device.
+## Behaviour worth knowing
 
-## API to verify before coding (from the upstream NanoKVM server source, not yet tried here)
+- **Login.** The NanoKVM wants the password AES-encrypted with a fixed public passphrase; the
+  scripts do that with `openssl`. The session token is cached per device, user and password, so
+  polling `PowerState` does not log in each time.
+- **Lockout protection.** A NanoKVM locks the account after repeated failed logins. Once a login
+  is rejected, the same credentials are not sent again for `NANOKVM_DENY_SECONDS` (120).
+- **The power button is a toggle.** Every power script reads the LED first and presses only if
+  the state is not already what was asked for.
+- **`ForceOff`** holds the button for 8 s and succeeds only when the LED goes out. With
+  `PDU_FALLBACK=true` it then cuts a UniFi PDU outlet, and the next power-on switches it back on.
+- **Restart** is forced-off then on, which needs only the power button. `RESTART_METHOD=reset`
+  uses the reset button if yours is wired.
+- **Media** goes to `/data` over SSH as root, the same route `scp` and `rsync` use by hand:
 
-- `GET /api/storage/image` lists ISOs in `/data`; `POST /api/storage/image/mount {file, cdrom}` mounts one
-  (empty `file` unmounts); `GET /api/storage/image/mounted`.
-- `POST /api/download/image {file: <url>}` and `GET /api/download/image/status` let the device download an ISO
-  itself, which would replace the `scp`.
-- `POST /api/hid/paste` types text; raw key events go over the WebSocket `/api/ws`.
+  | `MEDIA_MODE` | How | Needs |
+  |---|---|---|
+  | `ssh` (default) | FakeFish streams the URL to the NanoKVM; nothing is stored in the container. An ISO already there is reused only if its size matches. | SSH key |
+  | `rsync` | FakeFish downloads to `MEDIA_CACHE_DIR`, then `rsync --inplace --no-whole-file`. A rebuilt ISO rewrites only its changed blocks. | SSH key, rsync on the NanoKVM, room for one ISO |
+  | `api` | The NanoKVM downloads the ISO itself. | Firmware with the download API (untried) |
 
-## Planned script contract
+- **Always eject after an install.** A virtual disk left attached has caused I/O errors on a host.
+- **Boot once from CD** is `passive` only: put the USB CD ahead of the disk in the firmware boot
+  order. Key macros are not available, because the NanoKVM takes key input over a WebSocket.
 
-Same eight scripts as `fakefish-ipmi`: `status.sh`, `poweron.sh`, `poweroff.sh`,
-`restart.sh`, `gracefulshutdown.sh`, `mountcd.sh`, `unmountcd.sh`, `bootfromcdonce.sh`, with the power
-backend chosen per instance: `atx` (button and LED, the default for these five), `pdu` as fallback or
-alternative, and later the serial-port DC module. Build it `FROM` the shared core like `../fakefish-pikvm`,
-reusing `lib/fakefish-lib.sh` (boot-once, locks, PDU helper).
+## Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `--remote-bmc` | | NanoKVM address (HTTP assumed; give `https://...` to override) |
+| Basic Auth | | NanoKVM web user and password |
+| `POWER_BACKEND` | `atx` | `atx` (button and LED), `pdu` (UniFi outlet only), `none` |
+| `PDU_FALLBACK` | off | With `atx`: cut the PDU outlet if a forced-off press fails. Needs `UNIFI_URL`, `UNIFI_API_KEY`, `PDU`, `PDU_OUTLET` |
+| `SHORT_PRESS_MS`, `FORCE_OFF_PRESS_MS` | 800, 8000 | Button press lengths |
+| `RESTART_METHOD` | `powercycle` | or `reset` |
+| `RESTART_OFF_SECONDS` | 3 | Pause between off and on |
+| `POWER_WAIT_SECONDS` | 30 (20 for off) | How long to wait for the LED |
+| `MEDIA_MODE` | `ssh` | `ssh`, `rsync`, `api` |
+| podman secret `fakefish_ssh_key` or `FAKEFISH_SSH_KEY` | | Private key for `root@<nanokvm>` |
+| `MEDIA_CDROM` | `true` | `false` presents a USB disk instead of a CD-ROM |
+| `MEDIA_REFRESH` | off | Copy the ISO again even if it is already there |
+| `MEDIA_REMOVE_ON_EJECT` | off | Delete the ISO from the NanoKVM on eject |
+| `MEDIA_CACHE_DIR` | `/tmp/fakefish/cache` | Scratch space for `rsync` mode; mount a volume here |
+| `NANOKVM_IMAGE_DIR` | `/data` | Where ISOs live on the device |
+| `NANOKVM_TIMEOUT` | 30 | Seconds per API call |
+| `NANOKVM_DENY_SECONDS` | 120 | How long rejected credentials are held back |
+
+## API used
+
+| Call | Purpose | Source |
+|---|---|---|
+| `POST /api/auth/login` | Session token (cookie `nano-kvm-token`, or `data.token` on older firmware) | working client |
+| `GET /api/vm/gpio` | `pwr`: the power LED | working client |
+| `POST /api/vm/gpio {type, duration}` | Press `power` or `reset` | working client |
+| `GET /api/storage/image`, `.../mounted` | List ISOs, show the mounted one | upstream source, untried |
+| `POST /api/storage/image/mount {file, cdrom}` | Mount; empty `file` unmounts | upstream source, untried |
+| `POST /api/storage/image/delete {file}` | Delete an ISO | upstream source, untried |
+| `POST /api/download/image`, `GET .../status` | Device-side download (`MEDIA_MODE=api`) | upstream source, untried |

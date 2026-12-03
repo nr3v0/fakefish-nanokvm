@@ -5,19 +5,14 @@
 .lesshst
 .viminfo
 /ocp/
-bin/oc
-bin/kubectl
+bin/
 # secrets
 .env
 .env-*
 !.env.example
-.envfile
+examples/*.env
+.secrets/
 id_rsa*
 *.pem
 *.key
-cert.*
-# build output / large binaries
-jetkvm_client
-target/
 __pycache__/
-*.pyc

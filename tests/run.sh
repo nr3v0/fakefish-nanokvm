@@ -1,0 +1,71 @@
+#!/bin/bash
+# Exercises every script against tests/fake-nanokvm.py and tests/fake-ssh.
+# No NanoKVM and no container needed:  tests/run.sh
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d); port=$((20000 + RANDOM % 20000))
+export FAKEFISH_LIB="${FAKEFISH_LIB:-$here/../fakefish-ipmi/lib/fakefish-lib.sh}" FAKEFISH_STATE_DIR="$work/state"
+export BMC_ENDPOINT="127.0.0.1:$port" BMC_USERNAME=admin BMC_PASSWORD='p@ss "w0rd'
+export KVM_SSH_BIN="$here/tests/fake-ssh" FAKE_DATA="$work/data" MEDIA_POLL_SECONDS=0 RESTART_OFF_SECONDS=0
+export SHORT_PRESS_MS=1 FORCE_OFF_PRESS_MS=2
+python3 "$here/tests/fake-nanokvm.py" "$port" "$work" & srv=$!
+trap 'kill $srv 2>/dev/null; rm -r "$work"' EXIT
+for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null "http://127.0.0.1:$port/iso/x" && break; sleep 0.2; done
+: > "$work/calls.log"; : > "$work/logins"
+s="$here/nanokvm_scripts"; fails=0
+check() { # description, expected exit code (or "fail" for any non-zero), command...
+  local what=$1 want=$2; shift 2
+  "$@" >"$work/out" 2>"$work/err"; local rc=$?
+  if [ "$rc" = "$want" ] || { [ "$want" = fail ] && [ "$rc" != 0 ]; }; then echo "ok    $what"
+  else echo "FAIL  $what (exit $rc, wanted $want)"; sed 's/^/        /' "$work/err"; fails=$((fails + 1)); fi
+}
+expect() { eval "$1" || { echo "FAIL  expected: $1"; fails=$((fails + 1)); }; }
+logins() { wc -c < "$work/logins" | tr -d ' '; }
+presses() { grep -c "POST /api/vm/gpio" "$work/calls.log"; }
+iso="http://127.0.0.1:$port/iso/ocs-agent.x86_64.iso?v=2"
+
+check "login encrypts the password the way the device expects" 0 "$s/status.sh"; expect '[ "$(cat $work/out)" = Off ]'
+check "the session is reused"                    0 "$s/status.sh";             expect '[ "$(logins)" = 1 ]'
+check "the token file is private"                0 true;                       expect '[ "$(stat -c %a $work/state/nanokvm-token-*)" = 600 ]'
+touch "$work/expire-once"
+check "an expired session logs in again"         0 "$s/status.sh";             expect '[ "$(logins)" = 2 ]'
+check "a wrong password is refused"              fail env BMC_PASSWORD=wrong "$s/status.sh"
+check "and is not sent to the device twice"      fail env BMC_PASSWORD=wrong "$s/status.sh"; expect '[ "$(logins)" = 3 ]'
+check "the right password still works meanwhile" 0 "$s/status.sh";             expect '[ "$(logins)" = 3 ]'
+check "power on presses the button"              0 "$s/poweron.sh";            expect '[ "$(presses)" = 1 ]'
+check "power on when on does not press again"    0 "$s/poweron.sh";            expect '[ "$(presses)" = 1 ]'
+check "graceful shutdown is a short press"       0 "$s/gracefulshutdown.sh";   expect 'grep -q "\"duration\": 1, \"type\": \"power\"" $work/calls.log'
+check "graceful shutdown when off does nothing"  0 "$s/gracefulshutdown.sh";   expect '[ "$(presses)" = 2 ]'
+check "power off when off does not press"        0 "$s/poweroff.sh";           expect '[ "$(presses)" = 2 ]'
+"$s/poweron.sh" 2>/dev/null
+check "power off is a long press"                0 "$s/poweroff.sh";           expect 'grep -q "\"duration\": 2, \"type\": \"power\"" $work/calls.log'
+"$s/poweron.sh" 2>/dev/null; : > "$work/calls.log"
+check "restart: forced off, then on"             0 "$s/restart.sh";            expect '[ "$(presses)" = 2 ] && [ "$(cat $work/out)" = "" ]'
+check "restart from off just powers on"          0 bash -c "'$s/poweroff.sh' && '$s/restart.sh' && '$s/status.sh'"; expect '[ "$(cat $work/out)" = On ]'
+check "restart with the reset button"            0 env RESTART_METHOD=reset "$s/restart.sh"; expect 'grep -q "\"type\": \"reset\"" $work/calls.log'
+touch "$work/stuck"
+check "power off fails if the LED stays on"      fail env POWER_WAIT_SECONDS=2 "$s/poweroff.sh"
+rm "$work/stuck"; : > "$work/calls.log"
+check "mount streams the ISO over SSH"           0 "$s/mountcd.sh" "$iso"
+expect '[ "$(wc -c < $work/data/ocs-agent.x86_64.iso)" = 4096 ] && grep -q "POST /api/storage/image/mount {\"cdrom\": true, \"file\": \"/data/ocs-agent.x86_64.iso\"}" $work/calls.log'
+expect '! ls $work/data | grep -q part'
+: > "$work/calls.log"
+check "mounting it again copies nothing"         0 "$s/mountcd.sh" "$iso";     expect '! grep -q "cat >" $work/calls.log && ! grep -q "image/mount " $work/calls.log'
+head -c 100 /dev/zero > "$work/data/ocs-agent.x86_64.iso"; : > "$work/calls.log"
+check "a same-named ISO of another size is replaced" 0 "$s/mountcd.sh" "$iso"
+expect '[ "$(wc -c < $work/data/ocs-agent.x86_64.iso)" = 4096 ] && grep -q "mount {\"file\": \"\"}" $work/calls.log'
+check "mount never presses a button"             0 true;                       expect '! grep -q "vm/gpio {" $work/calls.log'
+check "unmount"                                  0 "$s/unmountcd.sh";          expect 'grep -q "mount {\"file\": \"\"}" $work/calls.log'
+check "unmount with nothing mounted"             0 "$s/unmountcd.sh"
+check "api mode lets the device download"        0 env MEDIA_MODE=api "$s/mountcd.sh" "http://127.0.0.1:$port/iso/other.iso"
+expect 'grep -q "POST /api/download/image {\"file\": \"http://127.0.0.1:'$port'/iso/other.iso\"}" $work/calls.log && [ -f $work/data/other.iso ]'
+check "rsync mode downloads, then rsyncs in place" 0 env MEDIA_MODE=rsync KVM_RSYNC_BIN="$here/tests/fake-rsync" "$s/mountcd.sh" "http://127.0.0.1:$port/iso/third.iso"
+expect 'grep -q "rsync --inplace --no-whole-file" $work/calls.log && [ "$(wc -c < $work/data/third.iso)" = 4096 ] && [ -z "$(ls $work/state/cache)" ]'
+check "unmount can delete the image"             0 env MEDIA_REMOVE_ON_EJECT=true "$s/unmountcd.sh"; expect '[ ! -f $work/data/third.iso ]'
+check "mount rejects odd file names"             1 "$s/mountcd.sh" "http://127.0.0.1:$port/iso/a%20b.iso"
+check "mount rejects a non-http URL"             1 "$s/mountcd.sh" "file:///etc/passwd"
+check "boot once, passive"                       0 "$s/bootfromcdonce.sh"
+check "boot once, macro is refused"              1 env BOOT_ONCE_STRATEGY=macro "$s/bootfromcdonce.sh"
+check "no power control: power off is refused"   1 env POWER_BACKEND=none STATUS_PROBE=fixed:On "$s/poweroff.sh"
+expect '! grep -rq "w0rd" $work/calls.log $work/state'
+echo; [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

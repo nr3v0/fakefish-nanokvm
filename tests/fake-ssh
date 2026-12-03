@@ -1,0 +1,4 @@
+#!/bin/bash
+# Stand-in for ssh: runs the remote command locally with /data mapped to $FAKE_DATA.
+echo "ssh ${*: -1}" >> "$FAKE_DATA/../calls.log"
+sh -c "$(printf '%s' "${*: -1}" | sed "s|/data/|$FAKE_DATA/|g")"

@@ -1,0 +1,5 @@
+#!/bin/bash
+# Stand-in for rsync: copies the source to $FAKE_DATA and logs the call.
+src="${@: -2:1}"; dst="${@: -1}"
+echo "rsync $* " >> "$FAKE_DATA/../calls.log"
+cp "$src" "$FAKE_DATA/$(basename "${dst##*:}")"
