@@ -29,6 +29,19 @@ examples/start-fakefish.sh
 curl -sk -u admin:"$NANOKVM_PASSWORD" https://localhost:19201/redfish/v1/Systems/1 | jq .PowerState
 ```
 
+## Secrets
+
+A NanoKVM has three:
+
+| Secret | Used for | How it reaches FakeFish |
+|---|---|---|
+| Web UI username | API login | Basic Auth user of each Redfish request |
+| Web UI password | API login | Basic Auth password of each Redfish request |
+| Root SSH private key | Copying ISOs to `/data` (`MEDIA_MODE=ssh`, `rsync`) | podman secret mounted as `fakefish_ssh_key`, or `FAKEFISH_SSH_KEY` |
+
+The user and password are never set on the container: FakeFish passes on what the caller sends, so
+they live wherever the caller keeps BMC credentials (for Metal3, the BareMetalHost's BMC secret).
+
 ## Behaviour worth knowing
 
 - **Login.** The NanoKVM wants the password AES-encrypted with a fixed public passphrase; the
