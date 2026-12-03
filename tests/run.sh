@@ -22,7 +22,7 @@ check() { # description, expected exit code (or "fail" for any non-zero), comman
 expect() { eval "$1" || { echo "FAIL  expected: $1"; fails=$((fails + 1)); }; }
 logins() { wc -c < "$work/logins" | tr -d ' '; }
 presses() { grep -c "POST /api/vm/gpio" "$work/calls.log"; }
-iso="http://127.0.0.1:$port/iso/ocs-agent.x86_64.iso?v=2"
+iso="http://127.0.0.1:$port/iso/cluster-agent.x86_64.iso?v=2"
 
 check "login encrypts the password the way the device expects" 0 "$s/status.sh"; expect '[ "$(cat $work/out)" = Off ]'
 check "the session is reused"                    0 "$s/status.sh";             expect '[ "$(logins)" = 1 ]'
@@ -47,13 +47,13 @@ touch "$work/stuck"
 check "power off fails if the LED stays on"      fail env POWER_WAIT_SECONDS=2 "$s/poweroff.sh"
 rm "$work/stuck"; : > "$work/calls.log"
 check "mount streams the ISO over SSH"           0 "$s/mountcd.sh" "$iso"
-expect '[ "$(wc -c < $work/data/ocs-agent.x86_64.iso)" = 4096 ] && grep -q "POST /api/storage/image/mount {\"cdrom\": true, \"file\": \"/data/ocs-agent.x86_64.iso\"}" $work/calls.log'
+expect '[ "$(wc -c < $work/data/cluster-agent.x86_64.iso)" = 4096 ] && grep -q "POST /api/storage/image/mount {\"cdrom\": true, \"file\": \"/data/cluster-agent.x86_64.iso\"}" $work/calls.log'
 expect '! ls $work/data | grep -q part'
 : > "$work/calls.log"
 check "mounting it again copies nothing"         0 "$s/mountcd.sh" "$iso";     expect '! grep -q "cat >" $work/calls.log && ! grep -q "image/mount " $work/calls.log'
-head -c 100 /dev/zero > "$work/data/ocs-agent.x86_64.iso"; : > "$work/calls.log"
+head -c 100 /dev/zero > "$work/data/cluster-agent.x86_64.iso"; : > "$work/calls.log"
 check "a same-named ISO of another size is replaced" 0 "$s/mountcd.sh" "$iso"
-expect '[ "$(wc -c < $work/data/ocs-agent.x86_64.iso)" = 4096 ] && grep -q "mount {\"file\": \"\"}" $work/calls.log'
+expect '[ "$(wc -c < $work/data/cluster-agent.x86_64.iso)" = 4096 ] && grep -q "mount {\"file\": \"\"}" $work/calls.log'
 check "mount never presses a button"             0 true;                       expect '! grep -q "vm/gpio {" $work/calls.log'
 check "unmount"                                  0 "$s/unmountcd.sh";          expect 'grep -q "mount {\"file\": \"\"}" $work/calls.log'
 check "unmount with nothing mounted"             0 "$s/unmountcd.sh"
