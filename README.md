@@ -5,10 +5,10 @@ and power LED; virtual media is an ISO in `/data` on the device. Builds on the s
 `fakefish-ipmi` (`make core`).
 
 State on 2026-12-03: the image builds and `make test` passes against a fake NanoKVM API, which
-includes decrypting the login the way the device does. **It has not been run against a real
-NanoKVM yet.** Login, power state and button presses follow an existing working client. The
-storage and download endpoints come from the upstream NanoKVM server source and are the part most
-likely to need adjusting.
+includes decrypting the login the way the device does. On a real NanoKVM the **read paths are
+confirmed**: login, `PowerState` through the full Redfish stack, the storage listing, the mounted-image
+query and the download status, and the device has `rsync`, `wget`, `wc`, `cat` and `mv`. **Not yet run on
+a real unit:** button presses, copying an ISO, mounting and unmounting.
 
 ## Layout
 
@@ -48,7 +48,7 @@ curl -sk -u admin:"$NANOKVM_PASSWORD" https://localhost:19201/redfish/v1/Systems
   |---|---|---|
   | `ssh` (default) | FakeFish streams the URL to the NanoKVM; nothing is stored in the container. An ISO already there is reused only if its size matches. | SSH key |
   | `rsync` | FakeFish downloads to `MEDIA_CACHE_DIR`, then `rsync --inplace --no-whole-file`. A rebuilt ISO rewrites only its changed blocks. | SSH key, rsync on the NanoKVM, room for one ISO |
-  | `api` | The NanoKVM downloads the ISO itself. | Firmware with the download API (untried) |
+  | `api` | The NanoKVM downloads the ISO itself. | Firmware with the download API (present on the unit checked; a download itself is untried) |
 
 - **Always eject after an install.** A virtual disk left attached has caused I/O errors on a host.
 - **Boot once from CD** is `passive` only: put the USB CD ahead of the disk in the firmware boot
@@ -83,7 +83,7 @@ curl -sk -u admin:"$NANOKVM_PASSWORD" https://localhost:19201/redfish/v1/Systems
 | `POST /api/auth/login` | Session token (cookie `nano-kvm-token`, or `data.token` on older firmware) | working client |
 | `GET /api/vm/gpio` | `pwr`: the power LED | working client |
 | `POST /api/vm/gpio {type, duration}` | Press `power` or `reset` | working client |
-| `GET /api/storage/image`, `.../mounted` | List ISOs, show the mounted one | upstream source, untried |
+| `GET /api/storage/image`, `.../mounted` | List ISOs, show the mounted one | confirmed on a device |
 | `POST /api/storage/image/mount {file, cdrom}` | Mount; empty `file` unmounts | upstream source, untried |
 | `POST /api/storage/image/delete {file}` | Delete an ISO | upstream source, untried |
-| `POST /api/download/image`, `GET .../status` | Device-side download (`MEDIA_MODE=api`) | upstream source, untried |
+| `POST /api/download/image`, `GET .../status` | Device-side download (`MEDIA_MODE=api`) | status confirmed; starting a download untried |
