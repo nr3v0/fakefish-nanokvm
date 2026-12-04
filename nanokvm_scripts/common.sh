@@ -77,7 +77,7 @@ nano() {
 
 # ---- Power ------------------------------------------------------------------------------
 # POWER_BACKEND: atx   the NanoKVM's power button and power LED (default)
-#                pdu   a UniFi PDU outlet only (see lib/unifi-pdu for the variables)
+#                pdu   a UniFi PDU outlet only (unifi-pdu in the core; variables in the README)
 #                none  no power control; PowerState comes from STATUS_PROBE
 # PDU_FALLBACK=true (with atx): if a forced-off press leaves the LED on, cut the PDU outlet,
 #                and switch the outlet back on before the next power-on.
