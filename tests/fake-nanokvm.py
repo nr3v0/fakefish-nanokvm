@@ -76,6 +76,22 @@ class H(BaseHTTPRequestHandler):
                 elif not os.path.exists(os.path.join(work, "stuck")):
                     state["pwr"] = False          # short press: OS shuts down; long press: forced off
             return self.reply()
+        # Virtual Disk: state["disk"] = the mass-storage function exists. With no image mounted
+        # it serves the data partition, which is what GET reports as "disk".
+        if path == "/api/vm/device/virtual" and self.command == "GET":
+            return self.reply({"network": False, "media": False, "disk": state.get("disk", False) and not state["mounted"]})
+        if path == "/api/vm/device/virtual":
+            raw = state.get("disk", False) and not state["mounted"]
+            want = body.get("enable", not raw)
+            if os.path.exists(os.path.join(work, "old-firmware")):   # ignores "enable": plain toggle
+                want = not raw
+            if want and not state.get("disk", False):
+                state["disk"] = True
+            elif want and "enable" not in body or os.path.exists(os.path.join(work, "old-firmware")) and want:
+                state["disk"], state["mounted"] = True, ""
+            elif not want:
+                state["disk"], state["mounted"] = False, ""
+            return self.reply({"on": state["disk"]})
         files = ["/data/" + f for f in sorted(os.listdir(data_dir)) if not f.endswith(".part")]
         if path == "/api/storage/image":
             return self.reply({"files": files})
@@ -84,6 +100,10 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/storage/image/mount":
             if body.get("file") and body["file"] not in files:
                 return self.reply(None, code=-3, msg="image not found")
+            if not state.get("disk", False):
+                return self.reply(None, code=-2, msg="mount image failed")
+            if not body.get("file") and state["mounted"] and os.path.exists(os.path.join(work, "in-use")):
+                return self.reply(None, code=-11, msg="the target machine is using the medium")
             state["mounted"] = body.get("file", "")
             return self.reply()
         if path == "/api/storage/image/delete":

@@ -75,6 +75,48 @@ nano() {
   return 3
 }
 
+# ---- Virtual Disk ------------------------------------------------------------------------
+# The NanoKVM presents an image through its USB mass-storage function ("Virtual Disk" in its
+# settings). With that function on and no image mounted, the host is handed the NanoKVM's own
+# data partition: /data is then read-only on the NanoKVM (no ISO can be copied) and the host logs
+# I/O errors. "Unmounting" through the image API does exactly that, and is refused while the host
+# has the medium open. So the function should exist only while an image is mounted.
+#   NANOKVM_VIRTUAL_DISK=auto (default)  turn it on to mount; eject, and prepare a copy, by turning it off
+#   NANOKVM_VIRTUAL_DISK=manual          never switch it: mounting needs it on already, eject leaves
+#                                        the data partition attached
+# Switching it re-enumerates the NanoKVM's USB devices on the host (keyboard and mouse blink).
+vdisk_auto() { [ "${NANOKVM_VIRTUAL_DISK:-auto}" = auto ]; }
+# vdisk_state: "image" (an image is served), "raw" (the data partition is served) or "off"
+vdisk_state() {
+  local m d
+  m=$(nano GET /api/storage/image/mounted | jq -r '.file // empty') || return $?
+  [ -z "$m" ] || { echo image; return 0; }
+  d=$(nano GET /api/vm/device/virtual) || return $?
+  jq -r 'if .disk then "raw" else "off" end' <<<"$d"
+}
+# vdisk on|off. "on" leaves a served image alone. Firmware that ignores "enable" toggles
+# instead, which is why the state is checked and the request sent a second time if needed.
+vdisk() {
+  local want=$1 try i st
+  for try in 1 2; do
+    st=$(vdisk_state) || return $?
+    case "$want:$st" in off:off|on:raw|on:image) return 0 ;; esac
+    [ "$try" = 1 ] && log_info "turning the NanoKVM's Virtual Disk $want"
+    nano POST /api/vm/device/virtual "$(jq -cn --argjson e "$([ "$want" = on ] && echo true || echo false)" '{device: "disk", enable: $e}')" >/dev/null || return 1
+    for i in 1 2 3 4 5; do
+      sleep "${NANOKVM_VIRTUAL_DISK_SETTLE:-2}"
+      st=$(vdisk_state) || return $?
+      case "$want:$st" in off:off|on:raw|on:image) return 0 ;; esac
+    done
+  done
+  log_error "the NanoKVM's Virtual Disk did not turn $want"
+  return 1
+}
+# Detach whatever is served. auto: remove the mass-storage function; manual: the image API.
+media_detach() {
+  if vdisk_auto; then vdisk off; else nano POST /api/storage/image/mount '{"file":""}' >/dev/null; fi
+}
+
 # ---- Power ------------------------------------------------------------------------------
 # POWER_BACKEND: atx   the NanoKVM's power button and power LED (default)
 #                pdu   a UniFi PDU outlet only (unifi-pdu in the core; variables in the README)

@@ -7,7 +7,7 @@ work=$(mktemp -d); port=$((20000 + RANDOM % 20000))
 export FAKEFISH_LIB="${FAKEFISH_LIB:-$here/../fakefish-ipmi/lib/fakefish-lib.sh}" FAKEFISH_STATE_DIR="$work/state"
 export BMC_ENDPOINT="127.0.0.1:$port" BMC_USERNAME=admin BMC_PASSWORD='p@ss "w0rd'
 export KVM_SSH_BIN="$here/tests/fake-ssh" FAKE_DATA="$work/data" MEDIA_POLL_SECONDS=0 RESTART_OFF_SECONDS=0
-export SHORT_PRESS_MS=1 FORCE_OFF_PRESS_MS=2
+export SHORT_PRESS_MS=1 FORCE_OFF_PRESS_MS=2 NANOKVM_VIRTUAL_DISK_SETTLE=0
 python3 "$here/tests/fake-nanokvm.py" "$port" "$work" & srv=$!
 trap 'kill $srv 2>/dev/null; rm -r "$work"' EXIT
 for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null "http://127.0.0.1:$port/iso/x" && break; sleep 0.2; done
@@ -51,14 +51,25 @@ rm "$work/stuck"; : > "$work/calls.log"
 check "mount streams the ISO over SSH"           0 "$s/mountcd.sh" "$iso"
 expect '[ "$(wc -c < $work/data/cluster-agent.x86_64.iso)" = 4096 ] && grep -q "POST /api/storage/image/mount {\"cdrom\": true, \"file\": \"/data/cluster-agent.x86_64.iso\"}" $work/calls.log'
 expect '! ls $work/data | grep -q part'
+expect 'grep -q "POST /api/vm/device/virtual {\"device\": \"disk\", \"enable\": true}" $work/calls.log'
 : > "$work/calls.log"
-check "mounting it again copies nothing"         0 "$s/mountcd.sh" "$iso";     expect '! grep -q "cat >" $work/calls.log && ! grep -q "image/mount " $work/calls.log'
+check "mounting it again copies nothing"         0 "$s/mountcd.sh" "$iso";     expect '! grep -q "cat >" $work/calls.log && ! grep -q "image/mount \|POST /api/vm/device" $work/calls.log'
 head -c 100 /dev/zero > "$work/data/cluster-agent.x86_64.iso"; : > "$work/calls.log"
 check "a same-named ISO of another size is replaced" 0 "$s/mountcd.sh" "$iso"
-expect '[ "$(wc -c < $work/data/cluster-agent.x86_64.iso)" = 4096 ] && grep -q "mount {\"file\": \"\"}" $work/calls.log'
+expect '[ "$(wc -c < $work/data/cluster-agent.x86_64.iso)" = 4096 ]'
+expect '[ "$(grep "POST /api/vm/device/virtual\|cat >" $work/calls.log | sed "s/.*enable\": //; s/}.*//; s/.*cat >.*/copy/" | tr "\n" " ")" = "false copy true " ]'
 check "media status prints the mounted image"    0 "$s/mediastatus.sh";        expect '[ "$(cat $work/out)" = cluster-agent.x86_64.iso ]'
 check "mount never presses a button"             0 true;                       expect '! grep -q "vm/gpio {" $work/calls.log'
-check "unmount"                                  0 "$s/unmountcd.sh";          expect 'grep -q "mount {\"file\": \"\"}" $work/calls.log'
+touch "$work/in-use"; : > "$work/calls.log"
+check "unmount turns Virtual Disk off, even with the medium in use" 0 "$s/unmountcd.sh"
+expect 'grep -q "\"enable\": false" $work/calls.log && ! grep -q "image/mount " $work/calls.log'
+check "media status prints nothing when empty"   0 "$s/mediastatus.sh";        expect '[ ! -s $work/out ]'
+check "manual mode: mount fails with Virtual Disk off" 1 env NANOKVM_VIRTUAL_DISK=manual "$s/mountcd.sh" "$iso"
+touch "$work/old-firmware"
+check "firmware that only toggles: mount"        0 "$s/mountcd.sh" "$iso";     expect '[ "$(cat $work/out)" = "" ]'
+check "firmware that only toggles: unmount"      0 "$s/unmountcd.sh"
+check "firmware that only toggles: nothing left" 0 "$s/mediastatus.sh";        expect '[ ! -s $work/out ]'
+rm "$work/old-firmware" "$work/in-use"
 check "unmount with nothing mounted"             0 "$s/unmountcd.sh"
 check "media status prints nothing when empty"   0 "$s/mediastatus.sh";        expect '[ ! -s $work/out ]'
 check "api mode lets the device download"        0 env MEDIA_MODE=api "$s/mountcd.sh" "http://127.0.0.1:$port/iso/other.iso"
