@@ -27,7 +27,7 @@ cdrom=true; is_true "${MEDIA_CDROM:-true}" || cdrom=false
 
 ff_lock "media-$BMC_ENDPOINT" || exit 1
 
-mounted=$(nano GET /api/storage/image/mounted | jq -r '.file // empty') || exit 1
+mounted=$(nano GET /api/storage/image/mounted | jq -r '.file // empty') || exit $?
 unmount_first() { [ -z "$mounted" ] || { nano POST /api/storage/image/mount '{"file":""}' >/dev/null || exit 1; mounted=""; }; }
 on_device() { nano GET /api/storage/image | jq -e --arg f "$file" '(.files // []) | index($f) != null' >/dev/null; }
 
@@ -68,7 +68,7 @@ api)
     deadline=$((SECONDS + ${MEDIA_DOWNLOAD_TIMEOUT:-1700}))
     while :; do
       sleep "${MEDIA_POLL_SECONDS:-5}"
-      st=$(nano GET /api/download/image/status | jq -r '.status // empty') || exit 1
+      st=$(nano GET /api/download/image/status | jq -r '.status // empty') || exit $?
       case "$st" in
         idle|"") break ;;
         failed|error) log_error "the NanoKVM reported a failed download"; exit 1 ;;
