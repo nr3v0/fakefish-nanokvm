@@ -84,6 +84,7 @@ they live wherever the caller keeps BMC credentials (for Metal3, the BareMetalHo
 | `MEDIA_CDROM` | `true` | `false` presents a USB disk instead of a CD-ROM |
 | `MEDIA_REFRESH` | off | Copy the ISO again even if it is already there |
 | `MEDIA_REMOVE_ON_EJECT` | off | Delete the ISO from the NanoKVM on eject |
+| `NANOKVM_VIRTUAL_DISK` | `auto` | `auto`: the NanoKVM's Virtual Disk function is turned on to mount, and eject turns it off again. Left on without an image it hands the host the NanoKVM's data partition (I/O errors on the host, `/data` read-only on the NanoKVM, so no ISO can be copied). Switching it re-enumerates the NanoKVM's USB devices on the host. `manual` never switches it: turn it on in the NanoKVM's settings first |
 | `MEDIA_CACHE_DIR` | `/tmp/fakefish/cache` | Scratch space for `rsync` mode; mount a volume here |
 | `NANOKVM_IMAGE_DIR` | `/data` | Where ISOs live on the device |
 | `NANOKVM_TIMEOUT` | 30 | Seconds per API call |
