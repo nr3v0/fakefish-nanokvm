@@ -4,7 +4,7 @@
 #   MEDIA_REMOVE_ON_EJECT=true also deletes the image from the NanoKVM.
 . "$(dirname "$0")/common.sh"
 ff_lock "media-$BMC_ENDPOINT" 120 || exit 1
-mounted=$(nano GET /api/storage/image/mounted | jq -r '.file // empty') || exit 1
+mounted=$(nano GET /api/storage/image/mounted | jq -r '.file // empty') || exit $?
 if [ -z "$mounted" ]; then
   log_info "nothing is mounted"
   exit 0

@@ -14,7 +14,7 @@ a real unit:** button presses, copying an ISO, mounting and unmounting.
 
 | Path | What |
 |---|---|
-| `nanokvm_scripts/` | The eight contract scripts, `common.sh`, the container entrypoint |
+| `nanokvm_scripts/` | The eight contract scripts, `mediastatus.sh`, `common.sh`, the container entrypoint |
 | `tests/` | `fake-nanokvm.py`, `fake-ssh`, `fake-rsync` and `run.sh` (`make test`) |
 | `examples/` | Start/stop scripts |
 
@@ -100,3 +100,11 @@ they live wherever the caller keeps BMC credentials (for Metal3, the BareMetalHo
 | `POST /api/storage/image/mount {file, cdrom}` | Mount; empty `file` unmounts | upstream source, untried |
 | `POST /api/storage/image/delete {file}` | Delete an ISO | upstream source, untried |
 | `POST /api/download/image`, `GET .../status` | Device-side download (`MEDIA_MODE=api`) | status confirmed; starting a download untried |
+
+## Login failures and media state
+
+- A script exits **3** when the device rejects the caller's user name or password, and FakeFish
+  answers **401**. Any other failure exits 1 (400, or 503 for a status read).
+- `mediastatus.sh` prints what the device has attached as the virtual CD, or nothing. FakeFish runs
+  it for `GET VirtualMedia/Cd`, so the answer is right after a container restart and after a change
+  made on the device itself. `FAKEFISH_MEDIA_STATE=memory` turns that off.

@@ -85,7 +85,7 @@ POWER_BACKEND="${POWER_BACKEND:-atx}"
 SHORT_PRESS_MS="${SHORT_PRESS_MS:-800}"
 FORCE_OFF_PRESS_MS="${FORCE_OFF_PRESS_MS:-8000}"
 
-led()   { nano GET /api/vm/gpio | jq -er 'if .pwr then "On" else "Off" end'; }
+led()   { local d; d=$(nano GET /api/vm/gpio) || return $?; jq -er 'if .pwr then "On" else "Off" end' <<<"$d"; }
 press() { nano POST /api/vm/gpio "$(jq -cn --arg t "$1" --argjson d "$2" '{type: $t, duration: $d}')" >/dev/null; }
 
 power_status() {
@@ -100,21 +100,21 @@ power_status() {
 # machine down. Each function is a no-op when the machine is already in the wanted state.
 machine_on() {
   case "$POWER_BACKEND" in
-    atx)  local s; s=$(led) || return 1; [ "$s" = On ] || press power "$SHORT_PRESS_MS" ;;
+    atx)  local s; s=$(led) || return $?; [ "$s" = On ] || press power "$SHORT_PRESS_MS" ;;
     pdu)  pdu on ;;
     none) no_power_control "power on" ;;
   esac
 }
 machine_off() {
   case "$POWER_BACKEND" in
-    atx)  local s; s=$(led) || return 1; [ "$s" = Off ] || press power "$FORCE_OFF_PRESS_MS" ;;
+    atx)  local s; s=$(led) || return $?; [ "$s" = Off ] || press power "$FORCE_OFF_PRESS_MS" ;;
     pdu)  pdu off ;;
     none) no_power_control "power off" ;;
   esac
 }
 machine_soft_off() {
   case "$POWER_BACKEND" in
-    atx)  local s; s=$(led) || return 1; [ "$s" = Off ] || press power "$SHORT_PRESS_MS" ;;
+    atx)  local s; s=$(led) || return $?; [ "$s" = Off ] || press power "$SHORT_PRESS_MS" ;;
     *)    log_error "GracefulShutdown is not supported with POWER_BACKEND=$POWER_BACKEND"; return 1 ;;
   esac
 }

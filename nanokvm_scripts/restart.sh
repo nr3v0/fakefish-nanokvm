@@ -9,11 +9,11 @@ if [ "$POWER_BACKEND" != atx ]; then
     *)    no_power_control "restart"; exit 1 ;;
   esac
 elif [ "$(power_status)" = On ] && [ "${RESTART_METHOD:-powercycle}" = reset ]; then
-  press reset "$SHORT_PRESS_MS" || exit 1
+  press reset "$SHORT_PRESS_MS" || exit $?
 else
   "$(dirname "$0")/poweroff.sh" || exit 1
   sleep "${RESTART_OFF_SECONDS:-3}"
-  machine_on || exit 1
+  machine_on || exit $?
 fi
 wait_for_state On "${POWER_WAIT_SECONDS:-30}" || exit 1
 bootonce_after_poweron

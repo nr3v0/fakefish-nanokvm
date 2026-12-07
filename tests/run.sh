@@ -29,8 +29,10 @@ check "the session is reused"                    0 "$s/status.sh";             e
 check "the token file is private"                0 true;                       expect '[ "$(stat -c %a $work/state/nanokvm-token-*)" = 600 ]'
 touch "$work/expire-once"
 check "an expired session logs in again"         0 "$s/status.sh";             expect '[ "$(logins)" = 2 ]'
-check "a wrong password is refused"              fail env BMC_PASSWORD=wrong "$s/status.sh"
-check "and is not sent to the device twice"      fail env BMC_PASSWORD=wrong "$s/status.sh"; expect '[ "$(logins)" = 3 ]'
+check "a wrong password is refused (exit 3)"     3 env BMC_PASSWORD=wrong "$s/status.sh"
+check "and is not sent to the device twice"      3 env BMC_PASSWORD=wrong "$s/status.sh"; expect '[ "$(logins)" = 3 ]'
+check "exit 3 from power on"                     3 env BMC_PASSWORD=wrong "$s/poweron.sh"
+check "exit 3 from media status"                 3 env BMC_PASSWORD=wrong "$s/mediastatus.sh"; expect '[ "$(logins)" = 3 ]'
 check "the right password still works meanwhile" 0 "$s/status.sh";             expect '[ "$(logins)" = 3 ]'
 check "power on presses the button"              0 "$s/poweron.sh";            expect '[ "$(presses)" = 1 ]'
 check "power on when on does not press again"    0 "$s/poweron.sh";            expect '[ "$(presses)" = 1 ]'
@@ -54,9 +56,11 @@ check "mounting it again copies nothing"         0 "$s/mountcd.sh" "$iso";     e
 head -c 100 /dev/zero > "$work/data/cluster-agent.x86_64.iso"; : > "$work/calls.log"
 check "a same-named ISO of another size is replaced" 0 "$s/mountcd.sh" "$iso"
 expect '[ "$(wc -c < $work/data/cluster-agent.x86_64.iso)" = 4096 ] && grep -q "mount {\"file\": \"\"}" $work/calls.log'
+check "media status prints the mounted image"    0 "$s/mediastatus.sh";        expect '[ "$(cat $work/out)" = cluster-agent.x86_64.iso ]'
 check "mount never presses a button"             0 true;                       expect '! grep -q "vm/gpio {" $work/calls.log'
 check "unmount"                                  0 "$s/unmountcd.sh";          expect 'grep -q "mount {\"file\": \"\"}" $work/calls.log'
 check "unmount with nothing mounted"             0 "$s/unmountcd.sh"
+check "media status prints nothing when empty"   0 "$s/mediastatus.sh";        expect '[ ! -s $work/out ]'
 check "api mode lets the device download"        0 env MEDIA_MODE=api "$s/mountcd.sh" "http://127.0.0.1:$port/iso/other.iso"
 expect 'grep -q "POST /api/download/image {\"file\": \"http://127.0.0.1:'$port'/iso/other.iso\"}" $work/calls.log && [ -f $work/data/other.iso ]'
 check "rsync mode downloads, then rsyncs in place" 0 env MEDIA_MODE=rsync KVM_RSYNC_BIN="$here/tests/fake-rsync" "$s/mountcd.sh" "http://127.0.0.1:$port/iso/third.iso"
