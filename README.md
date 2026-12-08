@@ -16,7 +16,9 @@ a real unit:** button presses, copying an ISO, mounting and unmounting.
 |---|---|
 | `nanokvm_scripts/` | The eight contract scripts, `mediastatus.sh`, `common.sh`, the container entrypoint |
 | `tests/` | `fake-nanokvm.py`, `fake-ssh`, `fake-rsync` and `run.sh` (`make test`) |
-| `examples/` | Start/stop scripts |
+| `examples/` | Start/stop scripts for throw-away containers |
+| `quadlet/`, `quadlet.mk` | Quadlet template and the `render` / `install` targets |
+| `.github/workflows/` | Build and push on a version tag |
 
 ## Quick start
 
@@ -64,8 +66,19 @@ they live wherever the caller keeps BMC credentials (for Metal3, the BareMetalHo
   | `api` | The NanoKVM downloads the ISO itself. | Firmware with the download API (present on the unit checked; a download itself is untried) |
 
 - **Always eject after an install.** A virtual disk left attached has caused I/O errors on a host.
-- **Boot once from CD** is `passive` only: put the USB CD ahead of the disk in the firmware boot
-  order. Key macros are not available, because the NanoKVM takes key input over a WebSocket.
+- **Boot once from CD** is `passive` by default: put the USB CD ahead of the disk in the firmware boot
+  order. `BOOT_ONCE_STRATEGY=macro` arms a key macro instead, played right after the next power-on or
+  restart, as in the other providers (`BOOT_MACRO`, the `BOOT_MACRO_*` variables, profiles in the core's
+  `lib/macros/`). The NanoKVM's own key input is a WebSocket; the macro does not use it. The NanoKVM's USB
+  keyboard is a plain device on the NanoKVM (`/dev/hidg0`, 8-byte reports), so the sequence is turned into a
+  small shell script and run there over SSH in one go, which keeps the timing on the device. It needs the
+  SSH key, and the caller's web login is checked first. Key tokens: `Delete`, `KpDelete`, `Enter`, `Esc`,
+  arrows, `Tab`, `Space`, `F1`-`F12`, letters, digits, `0xNN`, chords like `Ctrl+Alt+Delete`, repeats like
+  `Downx3`, `wait:<ms>`. Screen checks are not available here. Checked on a real unit from the built image:
+  `f f k e y wait:300 1 2 3 Shift+a zx3 0x1b` typed `ffkey123Azzzx` at a running machine's console login
+  prompt (4.3 s including the login check and SSH), and `Backspacex14` erased it. A modifier alone (`Shift`)
+  is not a key and is refused before anything is sent. A whole boot macro into a firmware menu has not been
+  played yet.
 
 ## Settings
 
@@ -80,7 +93,11 @@ they live wherever the caller keeps BMC credentials (for Metal3, the BareMetalHo
 | `RESTART_OFF_SECONDS` | 3 | Pause between off and on |
 | `POWER_WAIT_SECONDS` | 30 (20 for off) | How long to wait for the LED |
 | `MEDIA_MODE` | `ssh` | `ssh`, `rsync`, `api` |
-| podman secret `fakefish_ssh_key` or `FAKEFISH_SSH_KEY` | | Private key for `root@<nanokvm>` |
+| `BOOT_ONCE_STRATEGY`, `BOOT_MACRO` | `passive`, `default` | `macro` plays the named key macro after the next power-on |
+| `NANOKVM_KEY_HOLD_MS`, `NANOKVM_KEY_GAP_MS` | 50, 50 | How long a key is held, and the pause after it |
+| `NANOKVM_HID_DEV` | `/dev/hidg0` | The keyboard device on the NanoKVM |
+| `BOOT_MACRO_TIMEOUT` | 120 | Seconds allowed for the key macro (a write to the keyboard waits while the machine is off) |
+| podman secret `fakefish_ssh_key` or `FAKEFISH_SSH_KEY` | | Private key for `root@<nanokvm>` (ISO copy and key macros) |
 | `MEDIA_CDROM` | `true` | `false` presents a USB disk instead of a CD-ROM |
 | `MEDIA_REFRESH` | off | Copy the ISO again even if it is already there |
 | `MEDIA_REMOVE_ON_EJECT` | off | Delete the ISO from the NanoKVM on eject |
@@ -109,3 +126,31 @@ they live wherever the caller keeps BMC credentials (for Metal3, the BareMetalHo
 - `mediastatus.sh` prints what the device has attached as the virtual CD, or nothing. FakeFish runs
   it for `GET VirtualMedia/Cd`, so the answer is right after a container restart and after a change
   made on the device itself. `FAKEFISH_MEDIA_STATE=memory` turns that off.
+
+## Persistent service (Quadlet)
+
+The same in every FakeFish provider repository (`quadlet.mk`, `quadlet/`):
+
+```sh
+cp .env.example .env      # INSTANCES="<name>=<NanoKVM address>=<port> ..."
+make render               # one unit per machine in out/, from quadlet/*.container.tpl (envsubst)
+make diff                 # compare with the installed units
+make install              # copy to ~/.config/containers/systemd/, restart the user services
+make status
+make uninstall
+```
+
+Each machine gets a rootless user unit `fakefish-<name>.service` that publishes its port, shares a lock folder
+with the other instances on the host, and reads its settings from `~/.config/fakefish/fakefish-<name>.env`
+(created from `quadlet/instance.env.example` on the first install; edit it, then restart the unit). An installed
+unit that differs from the rendered one is not replaced unless you pass `FORCE=1`. `make install` refuses to run when the podman secret `fakefish_ssh_key` named in the template is missing: create it, or delete that line. With linger enabled
+the units start at boot. For a registry image set `IMAGE=<registry>/<org>/fakefish-...` on the make command line
+and uncomment `AutoUpdate=registry` in the template.
+
+## Releases
+
+`.github/workflows/release.yml` runs when a tag `vX.Y.Z` is pushed: tests, builds the image and pushes it with
+that tag. By default it pushes to `ghcr.io/<owner>` with the workflow's own token and does not touch `latest`.
+Repository variables change that: `REGISTRY`, `RUNNER` (a registry that is not reachable from the internet needs a
+self-hosted runner), `PUSH_LATEST=true`, and the secrets `REGISTRY_USER` / `REGISTRY_PASSWORD`. The workflow has
+not run yet.

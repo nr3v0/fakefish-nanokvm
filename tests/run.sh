@@ -80,7 +80,25 @@ check "unmount can delete the image"             0 env MEDIA_REMOVE_ON_EJECT=tru
 check "mount rejects odd file names"             1 "$s/mountcd.sh" "http://127.0.0.1:$port/iso/a%20b.iso"
 check "mount rejects a non-http URL"             1 "$s/mountcd.sh" "file:///etc/passwd"
 check "boot once, passive"                       0 "$s/bootfromcdonce.sh"
-check "boot once, macro is refused"              1 env BOOT_ONCE_STRATEGY=macro "$s/bootfromcdonce.sh"
+# key macro: the fake ssh runs the generated script locally, with a file as the keyboard device
+export NANOKVM_HID_DEV="$work/hid" NANOKVM_KEY_HOLD_MS=0 NANOKVM_KEY_GAP_MS=0 KVM_SSH_KEY="$work/key"
+: > "$work/key"; : > "$work/hid"
+hex() { od -An -v -tx1 "$work/hid" | tr -d ' \n'; }
+check "keys: one key is a press and a release"   0 bash -c ". '$s/common.sh'; hid_sequence Enter"
+expect '[ "$(hex)" = 00002800000000000000000000000000 ]'
+: > "$work/hid"
+check "keys: chords, repeats, raw codes, waits"  0 bash -c ". '$s/common.sh'; hid_sequence Ctrl+Alt+Delete wait:1 Downx2 0x63 x F11"
+expect '[ "$(hex | sed "s/\(................\)0000000000000000/\1 /g")" = "05004c0000000000 0000510000000000 0000510000000000 0000630000000000 00001b0000000000 0000440000000000 " ]'
+check "keys: an unknown key sends nothing"       1 bash -c ". '$s/common.sh'; : > '$work/hid'; hid_sequence Enter Bogus"
+expect '[ ! -s $work/hid ]'
+check "keys: need the SSH key"                   1 env KVM_SSH_KEY=/nonexistent bash -c ". '$s/common.sh'; hid_sequence Enter"
+check "keys: a wrong web login sends nothing"    3 env BMC_PASSWORD=wrong FAKEFISH_STATE_DIR="$work/state2" bash -c ". '$s/common.sh'; hid_sequence Enter"
+expect '[ ! -s $work/hid ]'
+echo On > "$work/led" 2>/dev/null
+check "boot once, macro: arms"                   0 env BOOT_ONCE_STRATEGY=macro "$s/bootfromcdonce.sh"
+expect '[ -f $work/state/bootonce-armed ] && [ ! -s $work/hid ]'
+check "armed macro plays after a restart"        0 env BOOT_MACRO_START_DELAY_MS=0 BOOT_MACRO_ENTER_COUNT=1 BOOT_MACRO_ENTER_INTERVAL_MS=0 BOOT_MACRO_MENU_DELAY_MS=0 BOOT_MACRO_NAV_INTERVAL_MS=0 BOOT_MACRO_CONFIRM_DELAY_MS=0 BOOT_MACRO_CONFIRM_INTERVAL_MS=0 "$s/restart.sh"
+expect '[ ! -f $work/state/bootonce-armed ] && hex | grep -q "^0000630000000000"'
 check "no power control: power off is refused"   1 env POWER_BACKEND=none STATUS_PROBE=fixed:On "$s/poweroff.sh"
 expect '! grep -rq "w0rd" $work/calls.log $work/state'
 echo; [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

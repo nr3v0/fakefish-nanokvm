@@ -165,11 +165,72 @@ machine_soft_off() {
 # ISOs reach /data over SSH as root, the same route scp and rsync use by hand.
 KVM_SSH_KEY="${KVM_SSH_KEY:-/opt/fakefish/.ssh/id_rsa_kvm}"
 kvm_ssh() {
-  "${KVM_SSH_BIN:-ssh}" -i "$KVM_SSH_KEY" -o BatchMode=yes -o ConnectTimeout=10 \
+  ${KVM_SSH_TIME_LIMIT:+timeout "$KVM_SSH_TIME_LIMIT"} "${KVM_SSH_BIN:-ssh}" -i "$KVM_SSH_KEY" -o BatchMode=yes -o ConnectTimeout=10 \
     -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$FAKEFISH_STATE_DIR/known_hosts" \
     "${KVM_SSH_USER:-root}@${BMC_ENDPOINT#*://}" "$@"
 }
 
-# No keyboard yet: the NanoKVM takes key events over a WebSocket, which these scripts do not
-# speak. BOOT_ONCE_STRATEGY=macro is therefore refused by bootfromcdonce.sh.
-hid_sequence() { log_error "key macros are not implemented for NanoKVM"; return 1; }
+# ---- Keyboard (boot macro) -----------------------------------------------------------------
+# The NanoKVM's own key input is a WebSocket. Its USB keyboard is also a plain device on the
+# NanoKVM (/dev/hidg0, 8-byte boot-keyboard reports), so a key sequence is turned into a small
+# shell script and run there over SSH in one go: the timing between keys is kept on the device
+# and is not disturbed by the network. Needs the SSH key, like MEDIA_MODE=ssh.
+NANOKVM_HID_DEV="${NANOKVM_HID_DEV:-/dev/hidg0}"
+
+# hid_code NAME: USB HID usage ID (keyboard page), decimal.
+hid_code() {
+  local k="${1,,}"
+  case "$k" in
+    enter|return) echo 40 ;; esc|escape) echo 41 ;; backspace) echo 42 ;; tab) echo 43 ;; space) echo 44 ;;
+    insert) echo 73 ;; home) echo 74 ;; pageup) echo 75 ;; delete|del) echo 76 ;; end) echo 77 ;; pagedown) echo 78 ;;
+    right) echo 79 ;; left) echo 80 ;; down) echo 81 ;; up) echo 82 ;;
+    kpenter) echo 88 ;; kpdelete|kpdel) echo 99 ;;
+    f[1-9]|f1[0-2]) echo $((57 + ${k#f})) ;;
+    [a-z]) echo $(( $(printf '%d' "'$k") - 93 )) ;;
+    [1-9]) echo $((29 + k)) ;; 0) echo 39 ;;
+    0x[0-9a-f][0-9a-f]) echo $((k)) ;;
+    *) return 1 ;;
+  esac
+}
+hid_modifier() {
+  case "${1,,}" in
+    ctrl|control) echo 1 ;; shift) echo 2 ;; alt) echo 4 ;; meta|win|super) echo 8 ;;
+    rctrl) echo 16 ;; rshift) echo 32 ;; ralt|altgr) echo 64 ;; rmeta) echo 128 ;;
+    *) return 1 ;;
+  esac
+}
+
+# hid_sequence TOKEN...: Delete F11 Up Enter Ctrl+Alt+Delete Downx3 0x63 wait:1500
+hid_sequence() {
+  local tok n i part mod code bit hold gap script
+  hold=$(printf '%d.%03d' $(( ${NANOKVM_KEY_HOLD_MS:-50} / 1000 )) $(( ${NANOKVM_KEY_HOLD_MS:-50} % 1000 )))
+  gap=$(printf '%d.%03d' $(( ${NANOKVM_KEY_GAP_MS:-50} / 1000 )) $(( ${NANOKVM_KEY_GAP_MS:-50} % 1000 )))
+  script="k() { printf \"\$1\" >> $NANOKVM_HID_DEV && sleep $hold && printf '\\000\\000\\000\\000\\000\\000\\000\\000' >> $NANOKVM_HID_DEV && sleep $gap; }"$'\n'
+  for tok in "$@"; do
+    case "${tok,,}" in
+      wait:*) [[ "${tok#*:}" =~ ^[0-9]+$ ]] || { log_error "bad wait '$tok'"; return 1; }
+              script+="sleep $(printf '%d.%03d' $(( ${tok#*:} / 1000 )) $(( ${tok#*:} % 1000 )))"$'\n'; continue ;;
+    esac
+    n=1
+    if [[ "$tok" =~ ^(.+)[xX]([0-9]+)$ ]] && ! hid_code "$tok" >/dev/null; then
+      tok="${BASH_REMATCH[1]}"; n="${BASH_REMATCH[2]}"
+    fi
+    mod=0
+    while [[ "$tok" == *+* ]]; do
+      part="${tok%%+*}"; tok="${tok#*+}"
+      bit=$(hid_modifier "$part") || { log_error "unknown modifier '$part'"; return 1; }
+      mod=$((mod | bit))
+    done
+    code=$(hid_code "$tok") || { log_error "unknown key '$tok'"; return 1; }
+    for ((i = 0; i < n; i++)); do
+      script+="k '$(printf '\\%03o\\000\\%03o\\000\\000\\000\\000\\000' "$mod" "$code")' || exit 1"$'\n'
+    done
+  done
+  # The keys go out with the instance's SSH key, so check the caller's web login first.
+  nano GET /api/vm/gpio >/dev/null || return $?
+  [ -r "$KVM_SSH_KEY" ] || { log_error "key macros need the SSH key ($KVM_SSH_KEY)"; return 1; }
+  # A write to the keyboard device waits for the host to fetch it: with the machine off it
+  # would wait for ever, so the whole sequence has a time limit.
+  KVM_SSH_TIME_LIMIT="${BOOT_MACRO_TIMEOUT:-120}" kvm_ssh "$script" \
+    || { log_error "sending keys through $BMC_ENDPOINT failed"; return 1; }
+}

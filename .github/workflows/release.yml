@@ -1,0 +1,54 @@
+# Build, test and push the image when a version tag (vX.Y.Z) is pushed.
+#
+# Repository settings this reads (Settings > Secrets and variables > Actions), all optional:
+#   vars.REGISTRY        where to push, e.g. registry.example.com/org. Default: ghcr.io/<owner>
+#   secrets.REGISTRY_USER / secrets.REGISTRY_PASSWORD   login for that registry.
+#                        Default: the workflow's own token, which works for ghcr.io
+#   vars.RUNNER          runner label. Default: ubuntu-latest. A registry that is not reachable
+#                        from the internet needs a self-hosted runner: set its label here
+#   vars.PUSH_LATEST     "true" to move the "latest" tag as well. Default: only the version tag,
+#                        because hosts that follow "latest" would deploy it on their own
+#   vars.CORE_REF        branch or tag of fakefish-ipmi to build the shared core from. Default: main
+#
+# The shared core (app and script library) comes from the fakefish-ipmi repository of the same
+# owner: it is checked out next to this one, used by the tests and built into the base image.
+name: release
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+permissions:
+  contents: read
+  packages: write
+jobs:
+  image:
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    env:
+      REGISTRY: ${{ vars.REGISTRY || format('ghcr.io/{0}', github.repository_owner) }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: fakefish-nanokvm
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/fakefish-ipmi
+          ref: ${{ vars.CORE_REF || 'main' }}
+          path: fakefish-ipmi
+      - name: Test
+        run: make -C fakefish-nanokvm test
+      - name: Build the shared core
+        run: make -C fakefish-ipmi core
+      - name: Build
+        run: make -C fakefish-nanokvm build TAG="$TAG" BUILD_FLAGS=--pull=never
+      - name: Log in to the registry
+        env:
+          REGISTRY_USER: ${{ secrets.REGISTRY_USER || github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD || secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$REGISTRY_PASSWORD" | podman login -u "$REGISTRY_USER" --password-stdin "${REGISTRY%%/*}"
+      - name: Push
+        run: make -C fakefish-nanokvm push REGISTRY="$REGISTRY" TAG="$TAG"
+      - name: Move "latest" too
+        if: vars.PUSH_LATEST == 'true'
+        run: |
+          podman tag "$REGISTRY/fakefish-nanokvm:$TAG" "$REGISTRY/fakefish-nanokvm:latest"
+          podman push "$REGISTRY/fakefish-nanokvm:latest"
