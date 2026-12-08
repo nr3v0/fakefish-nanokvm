@@ -74,9 +74,11 @@ they live wherever the caller keeps BMC credentials (for Metal3, the BareMetalHo
   small shell script and run there over SSH in one go, which keeps the timing on the device. It needs the
   SSH key, and the caller's web login is checked first. Key tokens: `Delete`, `KpDelete`, `Enter`, `Esc`,
   arrows, `Tab`, `Space`, `F1`-`F12`, letters, digits, `0xNN`, chords like `Ctrl+Alt+Delete`, repeats like
-  `Downx3`, `wait:<ms>`. Screen checks are not available here. **No key has been sent to a real machine
-  yet**: on a real unit only the prerequisites were confirmed (the device, its report length, `printf` and
-  fractional `sleep` in the NanoKVM's shell).
+  `Downx3`, `wait:<ms>`. Screen checks are not available here. Checked on a real unit from the built image:
+  `f f k e y wait:300 1 2 3 Shift+a zx3 0x1b` typed `ffkey123Azzzx` at a running machine's console login
+  prompt (4.3 s including the login check and SSH), and `Backspacex14` erased it. A modifier alone (`Shift`)
+  is not a key and is refused before anything is sent. A whole boot macro into a firmware menu has not been
+  played yet.
 
 ## Settings
 
