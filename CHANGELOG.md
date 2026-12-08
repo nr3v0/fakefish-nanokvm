@@ -3,6 +3,11 @@
 Semantic versioning: MAJOR for a change an existing deployment has to follow, MINOR for something new, PATCH
 for a fix. The number is in `VERSION`.
 
+## 0.2.2 (2026-12-08)
+
+### Security
+- From the core: `unifi-pdu` is built with Go 1.27.
+
 ## 0.2.1 (2026-12-08)
 
 ### Added
