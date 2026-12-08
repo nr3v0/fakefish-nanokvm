@@ -1,0 +1,25 @@
+# Runs the tests on every pull request and on pushes to main. Nothing is built into an image
+# and nothing is pushed, so it needs no registry, variable or secret.
+name: test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: fakefish-nanokvm
+      # The script library the tests run against lives in fakefish-ipmi. A pull request that
+      # needs a matching change there can name that branch in the repository variable CORE_REF.
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/fakefish-ipmi
+          ref: ${{ vars.CORE_REF || 'main' }}
+          path: fakefish-ipmi
+      - name: Test
+        run: make -C fakefish-nanokvm test

@@ -10,7 +10,6 @@ bin/
 .env
 .env-*
 !.env.example
-examples/*.env
 .secrets/
 id_rsa*
 *.pem

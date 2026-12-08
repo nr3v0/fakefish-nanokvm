@@ -101,4 +101,26 @@ check "armed macro plays after a restart"        0 env BOOT_MACRO_START_DELAY_MS
 expect '[ ! -f $work/state/bootonce-armed ] && hex | grep -q "^0000630000000000"'
 check "no power control: power off is refused"   1 env POWER_BACKEND=none STATUS_PROBE=fixed:On "$s/poweroff.sh"
 expect '! grep -rq "w0rd" $work/calls.log $work/state'
+# HTTPS turned on at the device: every HTTP request is redirected. That is not a rejected login.
+touch "$work/https-only"
+check "a redirect to HTTPS is followed, not taken for a bad login" 1 env FAKEFISH_STATE_DIR="$work/state6" FAKEFISH_LOCK_DIR="$work/locks6" "$s/status.sh"
+expect 'grep -q "redirects to HTTPS" $work/err && ls $work/locks6/nanokvm-https-* >/dev/null && ! ls $work/state6/nanokvm-denied-* 2>/dev/null'
+unlink "$work/https-only"
+# PDU fallback: the outlet is switched with the instance's key, so the NanoKVM has to accept the
+# caller's login first. A fake unifi-pdu records what it was asked to do.
+mkdir -p "$work/bin" "$work/locks"
+cat > "$work/bin/unifi-pdu" <<'EOF3'
+#!/bin/bash
+echo "pdu $*" >> "$FAKE_DIR/calls.log"; [ "$1" = status ] && cat "$FAKE_DIR/outlet"; exit 0
+EOF3
+chmod +x "$work/bin/unifi-pdu"; echo Off > "$work/outlet"; : > "$work/calls.log"
+pdu="env FAKE_DIR=$work PDU_FALLBACK=true UNIFI_PDU_BIN=$work/bin/unifi-pdu FAKEFISH_LOCK_DIR=$work/locks"
+check "pdu fallback: a wrong login does not switch the outlet on" 3 $pdu BMC_PASSWORD=wrong FAKEFISH_STATE_DIR="$work/state3" "$s/poweron.sh"
+expect 'grep -q "pdu status" $work/calls.log && ! grep -q "pdu on" $work/calls.log'
+check "pdu only: a wrong login does not cut the outlet"          3 $pdu POWER_BACKEND=pdu BMC_PASSWORD=wrong FAKEFISH_STATE_DIR="$work/state4" "$s/poweroff.sh"
+expect '! grep -q "pdu off" $work/calls.log'
+check "pdu only: restart with a wrong login"                     3 $pdu POWER_BACKEND=pdu BMC_PASSWORD=wrong FAKEFISH_STATE_DIR="$work/state5" "$s/restart.sh"
+expect '! grep -q "pdu cycle" $work/calls.log'
+check "pdu fallback: the right login switches the outlet on"     0 $pdu "$s/poweron.sh"
+expect 'grep -q "pdu on" $work/calls.log'
 echo; [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

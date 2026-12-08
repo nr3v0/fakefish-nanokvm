@@ -3,7 +3,7 @@
 . "$(dirname "$0")/common.sh"
 if [ "$POWER_BACKEND" = atx ] && is_true "${PDU_FALLBACK:-}" && [ "$(pdu status)" = Off ]; then
   log_info "the PDU outlet is off (left so by a forced power-off); switching it back on"
-  pdu on || exit 1
+  pdu on || exit $?
   sleep "${PDU_SETTLE_SECONDS:-5}"
 fi
 if [ "$(power_status)" = On ]; then

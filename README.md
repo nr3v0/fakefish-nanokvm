@@ -16,7 +16,8 @@ a real unit:** button presses, copying an ISO, mounting and unmounting.
 |---|---|
 | `nanokvm_scripts/` | The eight contract scripts, `mediastatus.sh`, `common.sh`, the container entrypoint |
 | `tests/` | `fake-nanokvm.py`, `fake-ssh`, `fake-rsync` and `run.sh` (`make test`) |
-| `examples/` | Start/stop scripts for throw-away containers |
+| `quadlet.mk`, `quadlet/` | `make run` (throw-away containers) and the Quadlet units; the same file in every provider |
+| `VERSION`, `CHANGELOG.md` | The release number and what changed |
 | `quadlet/`, `quadlet.mk` | Quadlet template and the `render` / `install` targets |
 | `.github/workflows/` | Build and push on a version tag |
 
@@ -26,8 +27,8 @@ a real unit:** button presses, copying an ISO, mounting and unmounting.
 make -C ../fakefish-ipmi core          # the shared base image
 make test && make build                # localhost/fakefish-nanokvm:latest
 podman secret create fakefish_ssh_key ~/.ssh/<key authorised for root on the NanoKVMs>
-cp .env.example .env && $EDITOR .env
-examples/start-fakefish.sh
+cp .env.example .env && $EDITOR .env    # INSTANCES
+make run RUN_FLAGS="--secret fakefish_ssh_key,type=mount,uid=1024,gid=1024,mode=400"
 curl -sk -u admin:"$NANOKVM_PASSWORD" https://localhost:19201/redfish/v1/Systems/1 | jq .PowerState
 ```
 
@@ -84,7 +85,7 @@ they live wherever the caller keeps BMC credentials (for Metal3, the BareMetalHo
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `--remote-bmc` | | NanoKVM address (HTTP assumed; give `https://...` to override) |
+| `--remote-bmc` | | NanoKVM address. Without a scheme the provider starts with HTTP and, when the device redirects to HTTPS (HTTPS turned on in its settings), follows and remembers that for this device. Give `https://...` to start there |
 | Basic Auth | | NanoKVM web user and password |
 | `POWER_BACKEND` | `atx` | `atx` (button and LED), `pdu` (UniFi outlet only), `none` |
 | `PDU_FALLBACK` | off | With `atx`: cut the PDU outlet if a forced-off press fails. Needs `UNIFI_URL`, `UNIFI_API_KEY`, `PDU`, `PDU_OUTLET` |
@@ -119,38 +120,18 @@ they live wherever the caller keeps BMC credentials (for Metal3, the BareMetalHo
 | `POST /api/storage/image/delete {file}` | Delete an ISO | upstream source, untried |
 | `POST /api/download/image`, `GET .../status` | Device-side download (`MEDIA_MODE=api`) | status confirmed; starting a download untried |
 
-## Login failures and media state
+## Shared with the other providers
 
-- A script exits **3** when the device rejects the caller's user name or password, and FakeFish
-  answers **401**. Any other failure exits 1 (400, or 503 for a status read).
-- `mediastatus.sh` prints what the device has attached as the virtual CD, or nothing. FakeFish runs
-  it for `GET VirtualMedia/Cd`, so the answer is right after a container restart and after a change
-  made on the device itself. `FAKEFISH_MEDIA_STATE=memory` turns that off.
+Everything the providers have in common is described once, in [the shared core's page](https://github.com/nr3v0/fakefish-ipmi/blob/main/docs/core.md):
+[settings](https://github.com/nr3v0/fakefish-ipmi/blob/main/docs/core.md#settings), [who may do what](https://github.com/nr3v0/fakefish-ipmi/blob/main/docs/core.md#who-may-do-what), the [UniFi PDU outlet](https://github.com/nr3v0/fakefish-ipmi/blob/main/docs/core.md#unifi-pdu-outlet-power_backendpdu),
+[boot once from CD](https://github.com/nr3v0/fakefish-ipmi/blob/main/docs/core.md#boot-once-from-cd) with key tokens and screen checks, [media state](https://github.com/nr3v0/fakefish-ipmi/blob/main/docs/core.md#media-state),
+[running it](https://github.com/nr3v0/fakefish-ipmi/blob/main/docs/core.md#running-it) (`make run`, Quadlet units) and [versions and releases](https://github.com/nr3v0/fakefish-ipmi/blob/main/docs/core.md#versions-and-releases).
 
-## Persistent service (Quadlet)
+What is particular to this provider:
 
-The same in every FakeFish provider repository (`quadlet.mk`, `quadlet/`):
-
-```sh
-cp .env.example .env      # INSTANCES="<name>=<NanoKVM address>=<port> ..."
-make render               # one unit per machine in out/, from quadlet/*.container.tpl (envsubst)
-make diff                 # compare with the installed units
-make install              # copy to ~/.config/containers/systemd/, restart the user services
-make status
-make uninstall
-```
-
-Each machine gets a rootless user unit `fakefish-<name>.service` that publishes its port, shares a lock folder
-with the other instances on the host, and reads its settings from `~/.config/fakefish/fakefish-<name>.env`
-(created from `quadlet/instance.env.example` on the first install; edit it, then restart the unit). An installed
-unit that differs from the rendered one is not replaced unless you pass `FORCE=1`. `make install` refuses to run when the podman secret `fakefish_ssh_key` named in the template is missing: create it, or delete that line. With linger enabled
-the units start at boot. For a registry image set `IMAGE=<registry>/<org>/fakefish-...` on the make command line
-and uncomment `AutoUpdate=registry` in the template.
-
-## Releases
-
-`.github/workflows/release.yml` runs when a tag `vX.Y.Z` is pushed: tests, builds the image and pushes it with
-that tag. By default it pushes to `ghcr.io/<owner>` with the workflow's own token and does not touch `latest`.
-Repository variables change that: `REGISTRY`, `RUNNER` (a registry that is not reachable from the internet needs a
-self-hosted runner), `PUSH_LATEST=true`, and the secrets `REGISTRY_USER` / `REGISTRY_PASSWORD`. The workflow has
-not run yet.
+- **Power:** `POWER_BACKEND` is `atx` (default: power button and LED), `pdu` or `none`; `PDU_FALLBACK=true` adds the
+  outlet as a second way to force power off.
+- **Caller check** (before a PDU switch, and before keys go out over SSH): `GET /api/vm/gpio` with the caller's web login.
+- **SSH key:** needed for `MEDIA_MODE=ssh` / `rsync` and for key macros. The Quadlet template names the podman secret
+  `fakefish_ssh_key`; delete that line to run without one (`MEDIA_MODE=api`).
+- **Screen checks:** none yet.
