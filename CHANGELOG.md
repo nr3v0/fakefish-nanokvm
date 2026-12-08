@@ -3,7 +3,7 @@
 Semantic versioning: MAJOR for a change an existing deployment has to follow, MINOR for something new, PATCH
 for a fix. The number is in `VERSION`.
 
-## 0.2.0 (not yet released)
+## 0.2.0 (2026-12-08)
 
 ### Added
 - A NanoKVM that redirects HTTP to HTTPS (HTTPS turned on in its settings) is followed, and remembered.
