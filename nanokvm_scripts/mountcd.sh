@@ -38,30 +38,32 @@ on_device() { nano GET /api/storage/image | jq -e --arg f "$file" '(.files // []
 
 case "$mode" in
 ssh)
-  [ -r "$KVM_SSH_KEY" ] || [ -n "${KVM_SSH_BIN:-}" ] || { log_error "no SSH key at $KVM_SSH_KEY: provide the fakefish_ssh_key secret, or set MEDIA_MODE=api"; exit 1; }
-  want_size=$(curl -sILk --max-time 20 "$url" | tr -d '\r' | awk 'tolower($1)=="content-length:"{v=$2} END{print v}')
-  have_size=$(kvm_ssh "wc -c < '$file' 2>/dev/null" | tr -dc '0-9')
+  [ -r "$FF_SSH_KEY" ] || [ -n "${FF_SSH_BIN:-}" ] || { log_error "no SSH key at $FF_SSH_KEY: provide the fakefish_ssh_key secret, or set MEDIA_MODE=api"; exit 1; }
+  media_head "$url"; want_size=$MEDIA_WANT_SIZE
+  have_size=$(ff_ssh "wc -c < '$file' 2>/dev/null" | tr -dc '0-9')
   if [ -n "$have_size" ] && [ "$have_size" != 0 ] && { [ -z "$want_size" ] || [ "$want_size" = "$have_size" ]; } && ! is_true "${MEDIA_REFRESH:-}"; then
     log_info "$name is already on the NanoKVM ($have_size bytes)"
   else
     unmount_first
     log_info "streaming $url to $file on the NanoKVM over SSH"
-    curl -fsSLk --max-time "${MEDIA_DOWNLOAD_TIMEOUT:-1700}" "$url" | kvm_ssh "cat > '$file.part' && mv '$file.part' '$file'" \
+    ff_tls "$url" || exit 1
+    ff_curl -fsSL --max-time "${MEDIA_DOWNLOAD_TIMEOUT:-1700}" "$url" | ff_ssh "cat > '$file.part' && mv '$file.part' '$file'" \
       || { log_error "copying the ISO to the NanoKVM failed"; exit 1; }
-    got=$(kvm_ssh "wc -c < '$file'" | tr -dc '0-9')
+    got=$(ff_ssh "wc -c < '$file'" | tr -dc '0-9')
     [ -z "$want_size" ] || [ "$got" = "$want_size" ] || { log_error "$file is $got bytes on the NanoKVM, expected $want_size"; exit 1; }
   fi ;;
 rsync)
-  [ -r "$KVM_SSH_KEY" ] || [ -n "${KVM_RSYNC_BIN:-}" ] || { log_error "no SSH key at $KVM_SSH_KEY: provide the fakefish_ssh_key secret"; exit 1; }
+  [ -r "$FF_SSH_KEY" ] || [ -n "${KVM_RSYNC_BIN:-}" ] || { log_error "no SSH key at $FF_SSH_KEY: provide the fakefish_ssh_key secret"; exit 1; }
   cache="${MEDIA_CACHE_DIR:-$FAKEFISH_STATE_DIR/cache}"; mkdir -p "$cache" || exit 1
   trap 'rm -f "$cache/$name"' EXIT
   log_info "downloading $url to $cache"
-  curl -fsSLk --max-time "${MEDIA_DOWNLOAD_TIMEOUT:-1700}" -o "$cache/$name" "$url" || { log_error "download failed"; exit 1; }
+  ff_tls "$url" || exit 1
+  ff_curl -fsSL --max-time "${MEDIA_DOWNLOAD_TIMEOUT:-1700}" -o "$cache/$name" "$url" || { log_error "download failed"; exit 1; }
   unmount_first   # rsync rewrites the file in place
   log_info "rsyncing $name to the NanoKVM"
   "${KVM_RSYNC_BIN:-rsync}" --inplace --no-whole-file --timeout=60 \
-      -e "ssh -i $KVM_SSH_KEY -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$FAKEFISH_STATE_DIR/known_hosts" \
-      "$cache/$name" "${KVM_SSH_USER:-root}@${BMC_ENDPOINT#*://}:$file" \
+      -e "ssh $(ff_ssh_opts)" \
+      "$cache/$name" "${FF_SSH_USER:-root}@${BMC_ENDPOINT#*://}:$file" \
     || { log_error "rsync to the NanoKVM failed"; exit 1; } ;;
 api)
   if on_device && ! is_true "${MEDIA_REFRESH:-}"; then

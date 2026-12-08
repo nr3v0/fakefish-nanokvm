@@ -5,7 +5,7 @@
 . "$(dirname "$0")/common.sh"
 if [ "$POWER_BACKEND" != atx ]; then
   case "$POWER_BACKEND" in
-    pdu)  PDU_CYCLE_SECONDS="${RESTART_OFF_SECONDS:-10}" pdu cycle || exit 1 ;;
+    pdu)  PDU_CYCLE_SECONDS="${RESTART_OFF_SECONDS:-10}" pdu cycle || exit $? ;;
     *)    no_power_control "restart"; exit 1 ;;
   esac
 elif [ "$(power_status)" = On ] && [ "${RESTART_METHOD:-powercycle}" = reset ]; then

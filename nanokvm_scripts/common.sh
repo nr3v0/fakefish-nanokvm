@@ -4,10 +4,26 @@
 # BMC_PASSWORD (the caller's Basic Auth), which the NanoKVM itself checks at login.
 set -o pipefail
 : "${BMC_ENDPOINT:?BMC_ENDPOINT not set}" "${BMC_USERNAME:?BMC_USERNAME not set}"
+# The SSH settings are the shared library's FF_SSH_*; the older KVM_SSH_* names are still read.
+FF_SSH_KEY="${FF_SSH_KEY:-${KVM_SSH_KEY:-}}"; FF_SSH_BIN="${FF_SSH_BIN:-${KVM_SSH_BIN:-}}"; FF_SSH_USER="${FF_SSH_USER:-${KVM_SSH_USER:-}}"
 . "${FAKEFISH_LIB:-/opt/fakefish/lib/fakefish-lib.sh}"
 
-# NanoKVM serves plain HTTP unless TLS was turned on; give https://... to override.
-case "$BMC_ENDPOINT" in *://*) NANO_BASE="${BMC_ENDPOINT%/}" ;; *) NANO_BASE="http://$BMC_ENDPOINT" ;; esac
+# NanoKVM serves plain HTTP unless HTTPS was turned on in its settings; then it redirects every
+# HTTP request. An address without a scheme starts as HTTP; when the device redirects to HTTPS
+# the provider follows, and remembers it for this device (nano_follow_https). Give https://...
+# to start there.
+NANO_HTTPS_FILE="$FAKEFISH_LOCK_DIR/nanokvm-https-$(printf '%s' "$BMC_ENDPOINT" | tr -c 'A-Za-z0-9._-' '_')"
+case "$BMC_ENDPOINT" in
+  *://*) NANO_BASE="${BMC_ENDPOINT%/}" ;;
+  *)     if [ -f "$NANO_HTTPS_FILE" ]; then NANO_BASE="https://$BMC_ENDPOINT"; else NANO_BASE="http://$BMC_ENDPOINT"; fi ;;
+esac
+# Called when a reply was a redirect: true if the provider switched to HTTPS and the call should be repeated.
+nano_follow_https() {
+  case "$NANO_BASE" in http://*) ;; *) return 1 ;; esac
+  NANO_BASE="https://${NANO_BASE#http://}"
+  : > "$NANO_HTTPS_FILE" 2>/dev/null
+  log_info "$BMC_ENDPOINT redirects to HTTPS: using $NANO_BASE from now on"
+}
 NANO_TIMEOUT="${NANOKVM_TIMEOUT:-30}"
 
 # The session token is cached per (device, user, password), so polling PowerState does not log
@@ -27,14 +43,19 @@ nano_login() {
     log_error "these credentials were rejected by $BMC_ENDPOINT a moment ago; not retrying yet (protects against account lockout)"
     return 3
   fi
-  local enc body reply code token hdr
+  local enc body reply code token hdr status
   enc=$(printf '%s' "${BMC_PASSWORD:-}" | openssl enc -aes-256-cbc -md md5 -salt -pass "pass:$NANO_PASSPHRASE" -base64 -A 2>/dev/null) \
     || { log_error "could not encrypt the password (is openssl installed?)"; return 1; }
   body=$(jq -cn --arg u "$BMC_USERNAME" --arg p "$enc" '{username: $u, password: ($p | @uri)}')
   hdr=$(mktemp)
-  reply=$(printf '%s' "$body" | curl -sS -k --max-time "$NANO_TIMEOUT" -D "$hdr" -H 'Content-Type: application/json' --data @- "$NANO_BASE/api/auth/login") \
+  ff_tls "$NANO_BASE" || { rm -f "$hdr"; return 1; }
+  reply=$(printf '%s' "$body" | ff_curl -sS --max-time "$NANO_TIMEOUT" -D "$hdr" -H 'Content-Type: application/json' --data @- "$NANO_BASE/api/auth/login") \
     || { rm -f "$hdr"; log_error "cannot reach $BMC_ENDPOINT"; return 1; }
-  code=$(jq -r '.code // "none"' <<<"$reply" 2>/dev/null)
+  status=$(head -1 "$hdr" | awk '{print $2}')
+  case "$status" in 30[1278]) rm -f "$hdr"; nano_follow_https && { nano_login; return $?; }
+                              log_error "unexpected redirect from $BMC_ENDPOINT"; return 1 ;; esac
+  # Only a JSON reply with a code is an answer about the login; anything else is not a rejection.
+  code=$(jq -r '.code // "none"' <<<"$reply" 2>/dev/null); [ -n "$code" ] || code=none
   if [ "$code" != 0 ]; then
     rm -f "$hdr"
     case "$code" in
@@ -57,14 +78,17 @@ nano_login() {
 # Logs in when needed and once more if the cached session has expired.
 nano() {
   local method=$1 path=$2 body=${3:-} try reply http code args
-  for try in 1 2; do
+  for try in 1 2 3; do
     [ -s "$NANO_TOKEN_FILE" ] || nano_login || return $?
-    args=(-K - -sS -k --max-time "$NANO_TIMEOUT" -X "$method" -w '\n%{http_code}')
+    ff_tls "$NANO_BASE" || return 1
+    args=(-K - -sS --max-time "$NANO_TIMEOUT" -X "$method" -w '\n%{http_code}')
     [ -n "$body" ] && args+=(-H 'Content-Type: application/json' --data-raw "$body")
-    reply=$(printf 'header = "Cookie: nano-kvm-token=%s"\n' "$(cat "$NANO_TOKEN_FILE")" | curl "${args[@]}" "$NANO_BASE$path") \
+    reply=$(printf 'header = "Cookie: nano-kvm-token=%s"\n' "$(cat "$NANO_TOKEN_FILE")" | ff_curl "${args[@]}" "$NANO_BASE$path") \
       || { log_error "$method $path: cannot reach $BMC_ENDPOINT"; return 1; }
     http=${reply##*$'\n'}; reply=${reply%$'\n'*}
     if [ "$http" = 401 ]; then rm -f "$NANO_TOKEN_FILE"; continue; fi
+    case "$http" in 30[1278]) nano_follow_https && continue
+                              log_error "$method $path: unexpected redirect from $BMC_ENDPOINT"; return 1 ;; esac
     [ "$http" = 403 ] && { log_error "$method $path: this NanoKVM account is not allowed to do that (403)"; return 1; }
     code=$(jq -r '.code // "none"' <<<"$reply" 2>/dev/null)
     [ "$code" = 0 ] || { log_error "$method $path: $(jq -r '.msg // empty' <<<"$reply" 2>/dev/null) (HTTP $http, code $code)"; return 1; }
@@ -127,6 +151,10 @@ POWER_BACKEND="${POWER_BACKEND:-atx}"
 SHORT_PRESS_MS="${SHORT_PRESS_MS:-800}"
 FORCE_OFF_PRESS_MS="${FORCE_OFF_PRESS_MS:-8000}"
 
+# Asked by the shared library before it switches a PDU outlet with the instance's own key, and
+# here before keys go out with the instance's SSH key: does the NanoKVM accept the caller's login?
+caller_check() { nano GET /api/vm/gpio >/dev/null; }
+
 led()   { local d; d=$(nano GET /api/vm/gpio) || return $?; jq -er 'if .pwr then "On" else "Off" end' <<<"$d"; }
 press() { nano POST /api/vm/gpio "$(jq -cn --arg t "$1" --argjson d "$2" '{type: $t, duration: $d}')" >/dev/null; }
 
@@ -161,14 +189,9 @@ machine_soft_off() {
   esac
 }
 
-# ---- SSH to the NanoKVM (MEDIA_MODE=ssh) ---------------------------------------------------
-# ISOs reach /data over SSH as root, the same route scp and rsync use by hand.
-KVM_SSH_KEY="${KVM_SSH_KEY:-/opt/fakefish/.ssh/id_rsa_kvm}"
-kvm_ssh() {
-  ${KVM_SSH_TIME_LIMIT:+timeout "$KVM_SSH_TIME_LIMIT"} "${KVM_SSH_BIN:-ssh}" -i "$KVM_SSH_KEY" -o BatchMode=yes -o ConnectTimeout=10 \
-    -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$FAKEFISH_STATE_DIR/known_hosts" \
-    "${KVM_SSH_USER:-root}@${BMC_ENDPOINT#*://}" "$@"
-}
+# ---- SSH to the NanoKVM (MEDIA_MODE=ssh, key macros) ---------------------------------------
+# ISOs reach /data over SSH as root, the same route scp and rsync use by hand: ff_ssh from the
+# shared library, with the key from the fakefish_ssh_key secret.
 
 # ---- Keyboard (boot macro) -----------------------------------------------------------------
 # The NanoKVM's own key input is a WebSocket. Its USB keyboard is also a plain device on the
@@ -177,60 +200,25 @@ kvm_ssh() {
 # and is not disturbed by the network. Needs the SSH key, like MEDIA_MODE=ssh.
 NANOKVM_HID_DEV="${NANOKVM_HID_DEV:-/dev/hidg0}"
 
-# hid_code NAME: USB HID usage ID (keyboard page), decimal.
-hid_code() {
-  local k="${1,,}"
-  case "$k" in
-    enter|return) echo 40 ;; esc|escape) echo 41 ;; backspace) echo 42 ;; tab) echo 43 ;; space) echo 44 ;;
-    insert) echo 73 ;; home) echo 74 ;; pageup) echo 75 ;; delete|del) echo 76 ;; end) echo 77 ;; pagedown) echo 78 ;;
-    right) echo 79 ;; left) echo 80 ;; down) echo 81 ;; up) echo 82 ;;
-    kpenter) echo 88 ;; kpdelete|kpdel) echo 99 ;;
-    f[1-9]|f1[0-2]) echo $((57 + ${k#f})) ;;
-    [a-z]) echo $(( $(printf '%d' "'$k") - 93 )) ;;
-    [1-9]) echo $((29 + k)) ;; 0) echo 39 ;;
-    0x[0-9a-f][0-9a-f]) echo $((k)) ;;
-    *) return 1 ;;
-  esac
-}
-hid_modifier() {
-  case "${1,,}" in
-    ctrl|control) echo 1 ;; shift) echo 2 ;; alt) echo 4 ;; meta|win|super) echo 8 ;;
-    rctrl) echo 16 ;; rshift) echo 32 ;; ralt|altgr) echo 64 ;; rmeta) echo 128 ;;
-    *) return 1 ;;
-  esac
-}
-
 # hid_sequence TOKEN...: Delete F11 Up Enter Ctrl+Alt+Delete Downx3 0x63 wait:1500
 hid_sequence() {
-  local tok n i part mod code bit hold gap script
+  local steps kind x y hold gap script
+  # Key names and the token grammar come from the shared library (one table for all providers).
+  steps=$(ff_key_steps "$@") || return 1
   hold=$(printf '%d.%03d' $(( ${NANOKVM_KEY_HOLD_MS:-50} / 1000 )) $(( ${NANOKVM_KEY_HOLD_MS:-50} % 1000 )))
   gap=$(printf '%d.%03d' $(( ${NANOKVM_KEY_GAP_MS:-50} / 1000 )) $(( ${NANOKVM_KEY_GAP_MS:-50} % 1000 )))
   script="k() { printf \"\$1\" >> $NANOKVM_HID_DEV && sleep $hold && printf '\\000\\000\\000\\000\\000\\000\\000\\000' >> $NANOKVM_HID_DEV && sleep $gap; }"$'\n'
-  for tok in "$@"; do
-    case "${tok,,}" in
-      wait:*) [[ "${tok#*:}" =~ ^[0-9]+$ ]] || { log_error "bad wait '$tok'"; return 1; }
-              script+="sleep $(printf '%d.%03d' $(( ${tok#*:} / 1000 )) $(( ${tok#*:} % 1000 )))"$'\n'; continue ;;
+  while read -r kind x y; do
+    case "$kind" in
+      wait) script+="sleep $(printf '%d.%03d' $(( x / 1000 )) $(( x % 1000 )))"$'\n' ;;
+      key)  script+="k '$(printf '\\%03o\\000\\%03o\\000\\000\\000\\000\\000' "$x" "$y")' || exit 1"$'\n' ;;
     esac
-    n=1
-    if [[ "$tok" =~ ^(.+)[xX]([0-9]+)$ ]] && ! hid_code "$tok" >/dev/null; then
-      tok="${BASH_REMATCH[1]}"; n="${BASH_REMATCH[2]}"
-    fi
-    mod=0
-    while [[ "$tok" == *+* ]]; do
-      part="${tok%%+*}"; tok="${tok#*+}"
-      bit=$(hid_modifier "$part") || { log_error "unknown modifier '$part'"; return 1; }
-      mod=$((mod | bit))
-    done
-    code=$(hid_code "$tok") || { log_error "unknown key '$tok'"; return 1; }
-    for ((i = 0; i < n; i++)); do
-      script+="k '$(printf '\\%03o\\000\\%03o\\000\\000\\000\\000\\000' "$mod" "$code")' || exit 1"$'\n'
-    done
-  done
+  done <<<"$steps"
   # The keys go out with the instance's SSH key, so check the caller's web login first.
-  nano GET /api/vm/gpio >/dev/null || return $?
-  [ -r "$KVM_SSH_KEY" ] || { log_error "key macros need the SSH key ($KVM_SSH_KEY)"; return 1; }
+  caller_check || return $?
+  [ -r "$FF_SSH_KEY" ] || { log_error "key macros need the SSH key ($FF_SSH_KEY)"; return 1; }
   # A write to the keyboard device waits for the host to fetch it: with the machine off it
   # would wait for ever, so the whole sequence has a time limit.
-  KVM_SSH_TIME_LIMIT="${BOOT_MACRO_TIMEOUT:-120}" kvm_ssh "$script" \
+  FF_SSH_TIME_LIMIT="${BOOT_MACRO_TIMEOUT:-120}" ff_ssh "$script" \
     || { log_error "sending keys through $BMC_ENDPOINT failed"; return 1; }
 }

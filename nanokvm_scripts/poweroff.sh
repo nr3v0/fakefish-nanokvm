@@ -6,7 +6,7 @@ machine_off || exit $?
 wait_for_state Off "${POWER_WAIT_SECONDS:-20}" && exit 0
 if [ "$POWER_BACKEND" = atx ] && is_true "${PDU_FALLBACK:-}"; then
   log_info "still on after the forced press; cutting the PDU outlet"
-  pdu off || exit 1
+  pdu off || exit $?
   wait_for_state Off "${POWER_WAIT_SECONDS:-20}"
 else
   exit 1

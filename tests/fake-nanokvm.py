@@ -47,6 +47,12 @@ class H(BaseHTTPRequestHandler):
 
     def handle_any(self):
         path = self.path.split("?")[0]
+        if os.path.exists(os.path.join(work, "https-only")):   # HTTPS was turned on: HTTP redirects
+            self.send_response(307)
+            self.send_header("Location", "https://%s%s" % (self.headers.get("Host", ""), self.path))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n) or b"{}") if n else {}
         if path.startswith("/iso/"):
