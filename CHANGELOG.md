@@ -3,6 +3,11 @@
 Semantic versioning: MAJOR for a change an existing deployment has to follow, MINOR for something new, PATCH
 for a fix. The number is in `VERSION`.
 
+## 0.2.1 (2026-12-08)
+
+### Added
+- From the core: `unifi-pdu` honours `TLS_PIN=auto` for the UniFi controller.
+
 ## 0.2.0 (2026-12-08)
 
 ### Added
