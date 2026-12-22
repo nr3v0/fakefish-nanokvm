@@ -15,7 +15,8 @@ a real unit:** button presses, copying an ISO, mounting and unmounting.
 | Path | What |
 |---|---|
 | `nanokvm_scripts/` | The eight contract scripts, `mediastatus.sh`, `common.sh`, the container entrypoint |
-| `tests/` | `fake-nanokvm.py`, `fake-ssh`, `fake-rsync` and `run.sh` (`make test`) |
+| `dc-module/` | Control of a JetKVM DC power module from the NanoKVM itself (see below); not part of the image |
+| `tests/` | `fake-nanokvm.py`, `fake-ssh`, `fake-rsync` and `run.sh`, `dc-module.py` (`make test`) |
 | `quadlet.mk`, `quadlet/` | `make run` (throw-away containers) and the Quadlet units; the same file in every provider |
 | `VERSION`, `CHANGELOG.md` | The release number and what changed |
 | `quadlet/`, `quadlet.mk` | Quadlet template and the `render` / `install` targets |
@@ -107,6 +108,41 @@ they live wherever the caller keeps BMC credentials (for Metal3, the BareMetalHo
 | `NANOKVM_IMAGE_DIR` | `/data` | Where ISOs live on the device |
 | `NANOKVM_TIMEOUT` | 30 | Seconds per API call |
 | `NANOKVM_DENY_SECONDS` | 120 | How long rejected credentials are held back |
+
+## JetKVM DC power module on the NanoKVM
+
+A JetKVM DC power module can be wired to the NanoKVM's UART1 (`/dev/ttyS1`, 3.3 V, 115200 8N1) and switched from
+the NanoKVM's web interface. FakeFish does not use it yet.
+
+| NanoKVM UART1 | Module, RJ12 (JetKVM's pin numbers) |
+|---|---|
+| GND | 1 |
+| RX | 2 |
+| TX | 3 |
+| leave open | 4, 5, 6 (pin 6 is a 5 V supply) |
+
+A cable can reverse the order: find GND and 5 V with a meter first. The module takes 9-20 V and 5 A at most.
+
+```sh
+make dc-install NANOKVM=root@192.0.2.10
+ssh root@192.0.2.10 /etc/kvm/dc/dcctl restore last    # a new module stays off after a power loss
+```
+
+The scripts are then in the **Scripts** menu of the web interface. Run them in the foreground to see the result.
+
+| Script | `dcctl` | What it does |
+|---|---|---|
+| `dc-status.sh` | `status` | Output, volts, amps, watts, and what happens after a power loss |
+| `dc-on.sh` | `on` | Output on |
+| `dc-off.sh` | `off` | Output off; **refuses** while the computer looks like it is running |
+| `dc-cycle.sh` | `cycle` | Off, 10 s, on; refuses in the same way |
+| `dc-force-off.sh` | `force-off` | Output off regardless, like pulling the plug |
+
+- "Running" means a draw above `DC_RUNNING_WATTS` (6). One mini PC drew 2.4 W in standby and 15 W idle at a desktop;
+  check yours with `dc-status.sh`. A sleeping computer can be under the limit and would lose its session.
+- `on` only gives the computer power. It starts by itself only if its firmware is set to power on after a power loss.
+- Each change is confirmed from the module's status lines, and commands wait for each other.
+- Settings go in `/etc/kvm/dc/dcctl.conf`, one `NAME=value` a line: `DC_PORT`, `DC_RUNNING_WATTS`, `DC_CYCLE_SECONDS`.
 
 ## API used
 

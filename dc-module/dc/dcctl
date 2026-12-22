@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Control a JetKVM DC power module wired to a serial port of this NanoKVM.
+
+  dcctl status      show the output, the draw and what happens after a power loss
+  dcctl on          switch the DC output on
+  dcctl off         switch it off, unless the computer looks like it is running
+  dcctl force-off   switch it off regardless (like pulling the plug)
+  dcctl cycle       off, wait, on; refuses like "off"
+  dcctl restore off|on|last   what the output does when the module gets power back
+  dcctl version     the module's firmware
+
+The module sends one status line a second and never acknowledges a command, so every change is
+confirmed from the lines that follow. Settings, from the environment or dcctl.conf next to this file:
+DC_PORT (/dev/ttyS1), DC_RUNNING_WATTS (6), DC_CYCLE_SECONDS (10), DC_LOCK (/run/dcctl.lock).
+Exit codes: 0 done, 1 failed, 2 wrong usage, 4 refused because the computer looks like it is running.
+"""
+import fcntl
+import os
+import re
+import select
+import sys
+import termios
+import time
+
+LINE = re.compile(rb"([01]);(-?\d+(?:\.\d+)?);(-?\d+(?:\.\d+)?);(-?\d+(?:\.\d+)?)(?:;([012]))?")
+RESTORE = {"off": ("RESTORE_MODE_OFF", 0), "on": ("RESTORE_MODE_ON", 1), "last": ("RESTORE_MODE_LAST_STATE", 2)}
+AFTER_LOSS = {None: "not reported by this firmware", 0: "stays off", 1: "switches on", 2: "returns to its last state"}
+
+
+class Failed(Exception):
+    code = 1
+
+
+class Refused(Failed):
+    code = 4
+
+
+def load_settings():
+    values = {"DC_PORT": "/dev/ttyS1", "DC_RUNNING_WATTS": "6", "DC_CYCLE_SECONDS": "10", "DC_LOCK": "/run/dcctl.lock"}
+    try:
+        with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "dcctl.conf")) as conf:
+            for line in conf:
+                key, sep, value = line.partition("=")
+                if sep and key.strip() in values:
+                    values[key.strip()] = value.strip()
+    except FileNotFoundError:
+        pass
+    return {key: os.environ.get(key, value) for key, value in values.items()}
+
+
+class Status:
+    def __init__(self, match):
+        self.on = match[1] == b"1"
+        self.volts, self.amps, self.watts = (float(match[i]) / 1000 for i in (2, 3, 4))
+        self.restore = int(match[5]) if match[5] else None
+
+    def __str__(self):
+        return "DC output %s: %.2f V, %.2f A, %.1f W" % ("ON" if self.on else "OFF", self.volts, self.amps, self.watts)
+
+
+class Module:
+    def __init__(self, port, lock, lock_seconds=30):
+        # Two readers on one port would each get only part of the data.
+        self.lock = open(lock, "w")
+        end = time.monotonic() + lock_seconds
+        while True:
+            try:
+                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    raise Failed("another DC module command is still running")
+                time.sleep(0.2)
+        self.fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        # 115200 8N1, raw, no echo: with echo on, the module would be sent its own status lines.
+        attrs = termios.tcgetattr(self.fd)
+        attrs[0] = attrs[1] = attrs[3] = 0
+        attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+        attrs[4] = attrs[5] = termios.B115200
+        attrs[6][termios.VMIN], attrs[6][termios.VTIME] = 1, 0
+        termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
+        self.resync()
+
+    def resync(self):
+        """Drop what is waiting, and the rest of the line that is being received."""
+        termios.tcflush(self.fd, termios.TCIFLUSH)
+        self.buffer = b""
+        self.synced = False
+
+    def line(self, end):
+        while True:
+            head, newline, rest = self.buffer.partition(b"\n")
+            if newline:
+                self.buffer = rest
+                if self.synced:
+                    return head
+                self.synced = True
+                continue
+            left = end - time.monotonic()
+            if left <= 0 or not select.select([self.fd], [], [], left)[0]:
+                return None
+            data = os.read(self.fd, 512)
+            if not data:
+                raise Failed("the serial port was closed")
+            self.buffer += data
+
+    def status(self, seconds=5):
+        end = time.monotonic() + seconds
+        while True:
+            line = self.line(end)
+            if line is None:
+                raise Failed("no status from the DC module: check that it has power, and the GND, RX and TX wires")
+            match = LINE.fullmatch(line)      # the first line after power-up can carry a stray byte
+            if match:
+                return Status(match)
+
+    def send(self, command):
+        # The empty line clears partial input. The module compares whole lines: "\n" only, no "\r".
+        os.write(self.fd, b"\n" + command.encode() + b"\n")
+
+    def change(self, command, reached):
+        for _ in range(2):
+            self.resync()
+            self.send(command)
+            end = time.monotonic() + 4
+            while time.monotonic() < end:
+                now = self.status()
+                if reached(now):
+                    return now
+        raise Failed("the module did not carry out %s. Now: %s" % (command, now))
+
+    def switch(self, on):
+        return self.change("PWR_ON" if on else "PWR_OFF", lambda s: s.on == on)
+
+    def version(self):
+        self.status()       # in step with the lines first, or the answer could be the one that is dropped
+        self.send("VERSION")
+        end = time.monotonic() + 4
+        while time.monotonic() < end:
+            line = self.line(end)
+            if line and line.startswith(b"EXTVER;"):
+                return line.decode("ascii", "replace").split(";", 1)[1].replace(";", " ")
+        raise Failed("the module did not answer VERSION")
+
+
+def refuse_if_running(module, limit):
+    # Two readings: a computer that is just starting can still look idle in one of them.
+    now = max(module.status(), module.status(), key=lambda s: s.watts)
+    if now.on and now.watts > limit:
+        raise Refused("REFUSED: the computer looks like it is running (%.1f W, limit %g W).\n"
+                      "Shut it down first, or use force-off to cut its power anyway." % (now.watts, limit))
+    return now
+
+
+def main(args):
+    command, rest = (args[0], args[1:]) if args else ("", [])
+    if command not in ("status", "on", "off", "force-off", "cycle", "restore", "version") \
+            or (command == "restore") != (len(rest) == 1) or (command == "restore" and rest[0] not in RESTORE):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    settings = load_settings()
+    limit, pause = float(settings["DC_RUNNING_WATTS"]), float(settings["DC_CYCLE_SECONDS"])
+    module = Module(settings["DC_PORT"], settings["DC_LOCK"])
+    if command == "status":
+        now = module.status()
+        print(now)
+        if now.on:
+            print("Computer: %s" % ("running" if now.watts > limit else "off or asleep (%g W or less)" % limit))
+        print("After a power loss the output %s" % AFTER_LOSS[now.restore] if now.restore is not None
+              else "After a power loss: %s" % AFTER_LOSS[None])
+    elif command == "on":
+        print(module.switch(True))
+    elif command == "off":
+        refuse_if_running(module, limit)
+        print(module.switch(False))
+    elif command == "force-off":
+        print(module.switch(False))
+    elif command == "cycle":
+        refuse_if_running(module, limit)
+        print(module.switch(False), flush=True)
+        try:
+            time.sleep(pause)
+        finally:
+            now = module.switch(True)
+        print(now)
+    elif command == "restore":
+        text, number = RESTORE[rest[0]]
+        now = module.change(text, lambda s: s.restore == number)
+        print("After a power loss the output %s" % AFTER_LOSS[now.restore])
+    elif command == "version":
+        print(module.version())
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (Failed, OSError, ValueError) as error:
+        print("%s" % error, file=sys.stderr)
+        sys.exit(getattr(error, "code", 1))
