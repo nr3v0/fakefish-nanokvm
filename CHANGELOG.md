@@ -3,6 +3,13 @@
 Semantic versioning: MAJOR for a change an existing deployment has to follow, MINOR for something new, PATCH
 for a fix. The number is in `VERSION`.
 
+## Unreleased
+
+### Added
+- `dc-module/`: `dcctl` and scripts for the NanoKVM's web interface (Scripts menu) that control a JetKVM DC
+  power module on the NanoKVM's serial port. `make dc-install` copies them to a NanoKVM. The image does not
+  change: there is no `POWER_BACKEND` for the module yet.
+
 ## 0.2.2 (2026-12-08)
 
 ### Security
